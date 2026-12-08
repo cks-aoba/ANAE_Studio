@@ -1,9 +1,16 @@
 # SoundGraph IR
 
-Historical SoundGraph checkpoint with graph validation, execution plans, editable projects, and browser audio.
+This checkpoint contains the SoundGraph editor, graph validation, and execution-plan preparation.
 
-## Run the browser baseline
+## Quick start
 
-Use Node.js 24 and run `npm ci`, then `npm run dev` from the repository root.
+Use Node.js 24.
 
-[Public contracts](docs/contracts/README.md) · [Architecture](docs/ARCHITECTURE.md)
+```sh
+npm ci
+npm run dev
+```
+
+Open the local URL printed by Vite. Run `npm test` for tests and `npm run build` for a production build.
+
+[Architecture](docs/ARCHITECTURE.md) · [Public contracts](docs/contracts/README.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
