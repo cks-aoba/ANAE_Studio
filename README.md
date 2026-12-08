@@ -1,9 +1,16 @@
 # ANAE Core
 
-Historical runnable Core checkpoint. The browser Engine Lab edits, previews, and exports a SoundGraph.
+This checkpoint contains the first browser Engine Lab. Use it to edit a simple sound graph, play it, and export audio.
 
-## Run the browser baseline
+## Quick start
 
-Use Node.js 24 and run `npm ci`, then `npm run dev` from the repository root.
+Use Node.js 24.
 
-[Public contracts](docs/contracts/README.md) · [Architecture](docs/ARCHITECTURE.md)
+```sh
+npm ci
+npm run dev
+```
+
+Open the local URL printed by Vite. Run `npm test` for tests and `npm run build` for a production build.
+
+[Architecture](docs/ARCHITECTURE.md) · [Public contracts](docs/contracts/README.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)

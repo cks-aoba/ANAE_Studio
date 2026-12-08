@@ -1,45 +1,7 @@
-# 开发路线（按验收推进，不按日期承诺）
+# Roadmap
 
-Sonic Kiln 面向程序化音频合成与声音设计。ANAE Core 的通用契约覆盖合成、处理、时间事件、声层和参数调制。首轮验证选取少量科幻音效、机械音效、电子音色和交互提示音。
-
-## 当前开发顺序
-
-ANAE 音频编辑器已能自由摆放节点、接线、调参并试听。当前实际进度以 [STATUS](STATUS.md) 为准。每一步的负责人与前置验收见[编号任务索引](development/tasks/README.md)。
-
-1. 完成 M2-07 至 M2-10 的节点锁、撤销重做、工程文件和音频导出。M2-11 至 M2-31 补齐基础节点、素材与工程编辑，从多层工程的手动制作、试听和重开验收入手。
-2. M4-01 至 M4-08 在同一编辑器接入 Agent，先从一句话改图开始，再验收草稿、真实渲染、参考音频和多轮编辑。M5-01 至 M5-05 接入评分、参数搜索与 Advanced 模式，完成整体原型验收和交接。
-3. Developer B 从 M3-01 开始正式 Studio。M3-02 接入真实运行时，M3-03 至 M3-07 完成节点画布、工程操作、Agent 反馈和整体验收。插件工作台 M3-06 在 M6-01 提供插件示例后推进。
-4. M6-01 至 M6-08 完成官方插件、领域包、插件打包、经过实测的 FL Studio 分轨导入、公开文档和发布检查。M6-09 至 M6-10 在首次发布后验证可编辑的 FL Studio 工程和下一种 DAW。
-
-## 原型与前端交接
-
-A 完成并验收整体原型。验收覆盖手动编辑、试听和导出，Agent 通过自然语言执行声音图编辑并产生可试听结果，以及 Advanced 模式的真实音频评分与有限参数搜索。旧 Engine Lab 用于引擎回归。
-
-在 [M5-05](development/tasks/m5-05-prototype-handoff.md) 中，A 和 B 确认用于交接的提交、[公共契约](contracts/README.md)和示例工程。B 从该基线认领 M3-01，随后两人接入真实运行时。[Developer A 路线](development/developer-a-roadmap.md) · [Developer B 交接单](development/developer-b-handoff.md)
-
-## 大型工作台前的技术验证
-
-按小阶段验收 CLAP 相似度、可调激光合成、有限预算搜索，以及随机初始化、LLM 初始化、LLM 初始化后优化三组结果。导出 WAV、参数、指标和搜索记录并完成人工试听。这些验证为整体原型的评价链路提供输入。验证细节见[技术可行性报告](research/technical-feasibility.md)。
-
-## M0 — 第一个真实声音
-M0-01 在 Vue 3 + Vite + TypeScript 实验页用原生 Web Audio 播放和停止声音。M0-02 让用户通过 SDK 保存一次合法的 SoundGraph 修改，再听到新版本。离线导出和模型评分在 M1 验证。
-
-## M1 — 声音设计原型
-M1-01 导出真实 WAV。M1-02 衡量 CLAP 对短扫频是否有可复现的评分信号。M1-03 完成参数化激光声，M1-04 验证搜索，M1-05 对比三种初始化方案并交付试听材料。后续用少量机械音、电子音色和交互提示验证原语。明确合成和授权素材的使用，人工试听确认原型可继续优化。
-
-## M2 — 核心 SDK
-设计有版本的 SoundGraph JSON、模块描述与注册表、端口连接、DAG 拓扑排序、共享编译器、宏参数和带种子的变体。提供人和 Agent 共用的图编辑操作及校验。验收时注册一个金属共振模块，通过通用查询读到描述和参数范围，将它接入工程并在浏览器中渲染。检查无效连接、越界参数、锁定范围、峰值、时长和固定种子重渲染。
-
-## M3 — Studio 工作台
-专业音频工作台提供可视化节点编辑、参数面板、波形/频谱、试听、撤销/重做、JSON/WAV 导出和变体生成。验收时纯手工完成并保存一个声音工程，再重新打开检查连线、参数和试听结果。
-
-## M4 — Agent 模式
-先通过 FastAPI、Pydantic、云端 Qwen Omni 适配层和受限工具调用验证生成和增量编辑，再加入实际渲染的 DSP 测量与试听片段评价。API 密钥仅后端管理。Agent 通过 `list_modules`、`describe_module` 发现 SDK 注册的新模块，使用通用操作生成或修改 SoundGraph。验收时用一句话生成能在画布上打开并试听的多层工程，手工调参并锁定起音，再用两条指令添加混响、柔化高频。查看同一工程的版本差异，核对手工修改、锁定参数和已采纳效果。验证注册新模块无需新增 Agent 工具，并测试非法补丁与超时。音频导入和混响节点各自打通后，可独立验收对用户素材插入效果。
-
-验收时对同一条指令切换「自动提交」。开启时，Agent 完成试听和修订后提交工程新版本。关闭时，画布上仍有实际草稿与可播放结果，用户点击「应用」后才生成新版本。测试取消、校验失败以及提交时工程版本已改变的情况。
-
-## M5 — Advanced 模式
-在 Agent 模式上，将前置验证过的 CLAP 和 Optimizer 接入共享浏览器渲染流程，评测计算支持可选 GPU 加速。通过任务 ID 回传试听音频，在允许的参数范围内进行受限次数的反馈修改，保留候选与版本。用 DSP 指标和人工听评检验改动。验收时检查锁定声层的工程差异和独立渲染，再用未参与调参的音效提示、客观指标和随机顺序盲听比较模板、Agent 和 Advanced。没有证明反馈有益时如实记录。
-
-## M6 — 开源发布
-英文 README、架构图、Quickstart、示例工程、SDK 文档、插件教程、CI、许可和素材来源。用不同的声音用例验证 Domain Pack 的内容组织。FL Studio 适配先检查 WAV 分轨与参数导出，按实际导入结果记录目标版本和降级。先私有库协作，检查名称与许可证后由用户发布。
+1. [ANAE Core](https://github.com/cks-aoba/ANAE_Studio/tree/anae-core) covers graph edits and browser audio.
+2. [SoundGraph IR](https://github.com/cks-aoba/ANAE_Studio/tree/soundgraph-ir) covers validation and execution plans.
+3. [SoundGraph Expand](https://github.com/cks-aoba/ANAE_Studio/tree/soundgraph-expand) covers reusable subgraphs and project files.
+4. [ANAE Python SDK](https://github.com/cks-aoba/ANAE_Studio/tree/anae-python-sdk) is planned for Python authoring and native execution.
+5. [Text Agent](https://github.com/cks-aoba/ANAE_Studio/tree/text-agent) is planned for sound design through the Python SDK.
