@@ -1,6 +1,6 @@
 # SoundGraph Specification
 
-当前公开版本为 0.2.0，兼容读取路径保留 0.1.0。下文的升级设计待人工评审，候选字段和操作尚未实现。 [当前类型与 Schema](README.md) · [编辑器文件格式](../development/soundgraph-file.md)
+当前公开版本为 0.2.0，兼容读取路径保留 0.1.0。下文的升级设计待人工评审，候选字段和操作尚未实现。 [当前类型与 Schema](README.md) · 编辑器文件格式
 
 ## 当前数据与执行约定
 
@@ -14,11 +14,11 @@
 
 Core 持有可编辑快照。SDK 验证当前修订后交给渲染器。Web Audio 接口接受固定长度试听或渲染请求，适配器从声音图生成自己的信号描述并调度。导出 PCM WAV 的设置属于渲染请求。 [校验源码](../../packages/soundgraph/src/index.ts) · [SDK](../../packages/sdk/src/index.ts) · [Web Audio](../../packages/renderer-webaudio/src/index.ts)
 
-0.2.0 类型与 Schema 允许定时 `parameter.set` 事件，当前执行路径不提供调度自动化：图校验返回 `UNSUPPORTED_CAPABILITY` 与「Timeline parameter.set is not executable in this version; use an envelope or trigger events.」，工程文件也会在打开时被同一诊断拒绝。可执行的时间控制目前是包络与触发事件，Gate 消费 `trigger`。同刻触发按工程顺序执行。导出窗口、声源发声时长和效果尾音分别核对。 [时间线测试](../../tests/anae-editor/timeline.test.ts) · [M2-R 审查](../development/m2-r-soundgraph-audit.md)
+0.2.0 类型与 Schema 允许定时 `parameter.set` 事件，当前执行路径不提供调度自动化：图校验返回 `UNSUPPORTED_CAPABILITY` 与「Timeline parameter.set is not executable in this version; use an envelope or trigger events.」，工程文件也会在打开时被同一诊断拒绝。可执行的时间控制目前是包络与触发事件，Gate 消费 `trigger`。同刻触发按工程顺序执行。导出窗口、声源发声时长和效果尾音分别核对。 [时间线测试](../../tests/anae-editor/timeline.test.ts) · M2-R 审查
 
 ## M2-R 待评审范围
 
-先用 0.2.0 对照可执行图和公共编写能力。SDK 按稳定 ID 和真实拓扑查询层、子图、控制源、目标与输出路径。共享关系以同一源及两条实际线路为依据。现有调幅、事件和包络通过确定性的组合操作产生普通图结构。需要保存的新增语义和无法表达的运行行为以失败图举证，然后评审 IR 或工程格式。子图保存衔接 ADR 0005，不同图、工程封装、模块和插件版本分别核对。 [ADR 0007](../adr/0007-soundgraph-authoring-boundary.md) · [正式子图工程提案](../adr/0005-editor-project-subgraphs.md)
+先用 0.2.0 对照可执行图和公共编写能力。SDK 按稳定 ID 和真实拓扑查询层、子图、控制源、目标与输出路径。共享关系以同一源及两条实际线路为依据。现有调幅、事件和包络通过确定性的组合操作产生普通图结构。需要保存的新增语义和无法表达的运行行为以失败图举证，然后评审 IR 或工程格式。子图保存衔接 ADR 0005，不同图、工程封装、模块和插件版本分别核对。 ADR 0007 · 正式子图工程提案
 
 M2-R 子图目标包括 Audio、Control、Event 各自的零个或多个输入与输出，输入和输出均有显式内部映射。公开参数单独定义，可以直接或线性映射到多个参数。端口用稳定 ID 保存连接，校验方向、信号类别及声道、调制或事件兼容。每个必选输入在执行前检查，可选输入按端口定义的逻辑运行；默认一个输入一个来源，多个来源使用定义明确的合并语义。
 
@@ -28,9 +28,9 @@ M2-R-07／08 在隔离工作区把子图定义单独升到 `schemaVersion: "0.2.
 
 M2-R-07a 补充两条执行一致性规则。第一，一个内部输入只接受一个来源：两个外部输入绑定同一内部目标会在定义校验阶段被拒绝，消息同时指出两个外部端口和内部目标；一个外部输入映射多个不同内部目标仍然允许。第二，声明为可选的音频输入必须指向有可执行未连接行为的内部端口：当前经验证只有 mixer 的空槽把缺失来源当作静音（且至少还要有一路已连接），其余音频输入、包括滤波器和增益，缺少真实来源没有默认行为，因此把这类目标声明为可选会在定义校验阶段被拒绝并点名外部端口；可选控制／事件输入仍按“无调制／无触发”执行。声道声明目前只校验声明之间的兼容（单→双上混允许、双→单要求显式下混），尚无逐端口立体声 WAV 证据，等 M2-R 的立体声验证后再扩大支持声明。
 
-工程封装保留 v4：旧读取器对 0.2.0 定义实测明确拒绝（`subgraphDefinitions[i].schemaVersion must be 0.1.0`），不产生工程值、不覆盖源文件；新读取器同时接受 0.1.0／0.2.0。字段、迁移和回退理由见 [端口映射与旧定义迁移提案](../../work/m2-r-07-09/proposals/port-model-and-migration.md)，旧读取器读数见 [old-reader-result.json](../../work/m2-r-07-09/legacy-reader/old-reader-result.json)。评审通过前这些内容按候选登记，不写入 Schema 与正式契约。
+工程封装保留 v4：旧读取器对 0.2.0 定义实测明确拒绝（`subgraphDefinitions[i].schemaVersion must be 0.1.0`），不产生工程值、不覆盖源文件；新读取器同时接受 0.1.0／0.2.0。字段、迁移和回退理由见 端口映射与旧定义迁移提案，旧读取器读数见 [old-reader-result.json](../../work/m2-r-07-09/legacy-reader/old-reader-result.json)。评审通过前这些内容按候选登记，不写入 Schema 与正式契约。
 
-定义按精确版本引用并解析嵌套与素材依赖。展开可反查完整实例路径、定义版本和局部节点。递归和非法循环应拒绝。实例自动化、参数及运行状态独立。先保留 0.2.0 执行图，新增版本化定义和迁移规则。现行零输入、单音频输出是旧定义的兼容基线。 [端口、控制、事件与版本提案](../development/m2-r-subgraph-implementation.md#公共契约升级建议)
+定义按精确版本引用并解析嵌套与素材依赖。展开可反查完整实例路径、定义版本和局部节点。递归和非法循环应拒绝。实例自动化、参数及运行状态独立。先保留 0.2.0 执行图，新增版本化定义和迁移规则。现行零输入、单音频输出是旧定义的兼容基线。 端口、控制、事件与版本提案
 
 ## 升级结构草案
 
@@ -99,13 +99,13 @@ Web Audio 是首个实际后端。后续 Runtime 以能力报告和后端对照�
 - 变体种子和候选轨迹不进入首版 v4；采纳后的参数已写入调用节点。若以后保留变体历史，应作为可选、无运行语义的编辑器元数据另议。
 - 迁移校验：v3 中残留采样节点但没有素材字节／绑定的文件拒绝迁移，诊断带节点路径；v4 深度校验名称、布局、绑定、素材编码和引用，v2 的缺失素材恢复行为保留。只读样例和测试见 ADR 0005。
 - 子图首版只允许零外部输入、单音频输出、同层、两个公开数值参数，不含采样、嵌套和事件依赖；被调用定义内部出现采样节点时展开、迁移和 v4 读取都拒绝。顶层采样按普通工程规则工作。用户从选区封装的定义沿用这一边界。
-- 完整提案、字段、打开／保存／另存矩阵、Studio 与第三方工具影响、审批和回退见 [ADR 0005](../adr/0005-editor-project-subgraphs.md)；只读迁移测试见 `tests/anae-editor/formal-project.test.ts`。
+- 完整提案、字段、打开／保存／另存矩阵、Studio 与第三方工具影响、审批和回退见 ADR 0005；只读迁移测试见 `tests/anae-editor/formal-project.test.ts`。
 
 ## 版本与迁移
 
-图 Schema 仍使用 0.2.0，不为编辑器布局、名称、素材绑定或子图目录扩张。v4 工程包装使用 `fileVersion: 4`（`format: "anae-project"`），v3 保留为试用候选格式。图、封装、模块、插件 API 和命令流分别评审，实施阶段确定哪些一同变更。既有封闭 Schema 与示例不改写。0.1.0 与 0.2.0 的读入转换须保持模块版本、输出、端口、时序、参数、锁、素材身份和工程修订。以旧版进入的命令兼容会话保留现有规则。 [ADR 0005](../adr/0005-editor-project-subgraphs.md)
+图 Schema 仍使用 0.2.0，不为编辑器布局、名称、素材绑定或子图目录扩张。v4 工程包装使用 `fileVersion: 4`（`format: "anae-project"`），v3 保留为试用候选格式。图、封装、模块、插件 API 和命令流分别评审，实施阶段确定哪些一同变更。既有封闭 Schema 与示例不改写。0.1.0 与 0.2.0 的读入转换须保持模块版本、输出、端口、时序、参数、锁、素材身份和工程修订。以旧版进入的命令兼容会话保留现有规则。 ADR 0005
 
-迁移器输出新数据与诊断，损坏文件保留当前工程。无法验证的旧 `sampleId` 或缺失字节继续呈现缺素材。导出旧版只在语义能完整表示时允许。实施前准备基于相同浏览器、采样率和种子的旧工程 WAV 对照。版本、接口声明、Schema、示例、契约测试和消费者迁移说明在同一评审中更新。 [分阶段迁移和验收](../development/soundgraph-upgrade.md)
+迁移器输出新数据与诊断，损坏文件保留当前工程。无法验证的旧 `sampleId` 或缺失字节继续呈现缺素材。导出旧版只在语义能完整表示时允许。实施前准备基于相同浏览器、采样率和种子的旧工程 WAV 对照。版本、接口声明、Schema、示例、契约测试和消费者迁移说明在同一评审中更新。 分阶段迁移和验收
 
 ## 第二批候选：事件连线、子图事件边界与嵌套（M1-06／M2-R-11／M2-R-12）
 
@@ -152,7 +152,7 @@ Web Audio 是首个实际后端。后续 Runtime 以能力报告和后端对照�
 - **执行**：`prepareSubgraphDocumentExecution` 注入定义内采样与顶层绑定的会话 handle，严格展开 required 输入与样本，
   生成公共 `ExecutionPlan`；`renderSubgraphDocument`/`startSubgraphDocumentPreview` 接受结构化 plan renderer，
   SDK 不新增对渲染包的依赖。以上均为候选，提案见
-  [M2-R-14 提案](../../work/batch3-20261206/proposals/m2-r-14-public-subgraph-sdk.md)。
+  M2-R-14 提案。
 
 **M2-R-14a 兼容补充（候选）**：公共 v4 读取接受已批准的 0.1.0 定义冻结形状（顶层 `output:{nodeId,portId}`、`outputs[]` 无 `source`）与端点 `targets:[{nodeId,portId}]`，读取时按 soundgraph 归一语义转成统一 0.2.0 端口视图（0.3.0 保留 `samples[]`/schemaVersion）；公共写出以归一形状为规范，0.1.0 定义语义等价升级为 0.2.0（字节会变），未知字段仍拒绝。展开图与原文逐字段相同，现有 app reader 仍可读写出结果。
 
@@ -169,8 +169,8 @@ Web Audio 是首个实际后端。后续 Runtime 以能力报告和后端对照�
   reader 严格校验并保留，writer 仅在非空时写出，不含该字段的文件默认写回不新增；严格未知字段策略不变。
   已发布旧读者接受含该字段文件但其自身另存丢弃该字段（additive 兼容；旧版另存丢布局为已知边界）。
 - 以上为候选，待 Developer A 评审默认保留/显式迁移语义、provenance 公共形态与布局字段；提案见
-  [M2-R-14 提案](../../work/batch3-20261206/proposals/m2-r-14-public-subgraph-sdk.md) §11/§12。
+  M2-R-14 提案 §11/§12。
 
 ## 第三批评审结论
 
-Developer A 已批准第三批有关公共 SDK、版本与撤销、v4 默认另存和内部布局的条款。旧版 Studio 打开原本兼容的工程后再次另存会丢失子图内部布局。以批准记录和 14d、14e 的补充约定为准。 [评审记录](../development/m2-r-third-batch-closeout-review.md)
+Developer A 已批准第三批有关公共 SDK、版本与撤销、v4 默认另存和内部布局的条款。旧版 Studio 打开原本兼容的工程后再次另存会丢失子图内部布局。以批准记录和 14d、14e 的补充约定为准。 评审记录

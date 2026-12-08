@@ -1,9 +1,18 @@
 # SoundGraph Expand
 
-The independently accepted M2-R SoundGraph expansion baseline, including reusable subgraphs, typed ports, events, embedded samples, and project round-trips.
+![ANAE Studio](docs/assets/anae-studio-logo.png)
 
-## Run the browser baseline
+This checkpoint adds reusable subgraphs, typed signal ports, nested definitions, embedded samples, and project round-trips to the browser editor.
 
-Use Node.js 24 and run `npm ci`, then `npm run dev` from the repository root.
+## Quick start
 
-[Public contracts](docs/contracts/README.md) · [Architecture](docs/ARCHITECTURE.md)
+Use Node.js 24.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open the local URL printed by Vite. Run `npm test` for tests and `npm run build` for a production build.
+
+[Architecture](docs/ARCHITECTURE.md) · [Public contracts](docs/contracts/README.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
