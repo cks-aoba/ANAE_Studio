@@ -18,13 +18,13 @@
 
 ### 子图控制与公开参数查询（候选，2026-12-06）
 
-M2-R-08 在候选状态加了三个加性查询面：`createGraphQuery(graph, definitions, { subgraphCatalog? })`（第三参数可选，缺省行为与 M2-R-04c 一致）；`controlSources()/controlTargets()` 的跨子图链路返回真实内部来源与目标参数，并新增可选 `sourceThrough/targetThrough` 路径；`publicParameters()` 返回每个调用实例的公开参数值、可自动化标记和每个目标的有效内部值。公开参数的值映射与宿主自动化映射是 `internal = offset + scale × public`，执行顺序为“定义默认值 → 实例公开值 → 实例自动化 → 外部控制调制 → 重新准备式实时改参”。M2-R-08a 补 `targetRoutes`：外部控制输入扇出的每个内部目标分别返回局部节点、局部端口和该端口实际调制的参数 ID，`targetThrough` 保留为第一个目标的兼容字段。M2-R-09a 给 `GraphQueryConditions` 增加可选 `path`，行为查询与目录按执行路径归属证据，`limited` 必须带证据、测量范围和限制。相关类型在 [query.ts](../../packages/contracts/src/query.ts) 中按候选导出，评审前不改现有字段语义。提案见 [控制与公开参数](../../work/m2-r-07-09/proposals/control-and-public-parameters.md)。
+M2-R-08 在候选状态加了三个加性查询面：`createGraphQuery(graph, definitions, { subgraphCatalog? })`（第三参数可选，缺省行为与 M2-R-04c 一致）；`controlSources()/controlTargets()` 的跨子图链路返回真实内部来源与目标参数，并新增可选 `sourceThrough/targetThrough` 路径；`publicParameters()` 返回每个调用实例的公开参数值、可自动化标记和每个目标的有效内部值。公开参数的值映射与宿主自动化映射是 `internal = offset + scale × public`，执行顺序为“定义默认值 → 实例公开值 → 实例自动化 → 外部控制调制 → 重新准备式实时改参”。M2-R-08a 补 `targetRoutes`：外部控制输入扇出的每个内部目标分别返回局部节点、局部端口和该端口实际调制的参数 ID，`targetThrough` 保留为第一个目标的兼容字段。M2-R-09a 给 `GraphQueryConditions` 增加可选 `path`，行为查询与目录按执行路径归属证据，`limited` 必须带证据、测量范围和限制。相关类型在 [query.ts](../../packages/contracts/src/query.ts) 中按候选导出，评审前不改现有字段语义。提案见 控制与公开参数。
 
-接口实现须用一个不依赖应用私有代码的消费者做完整参考图重建，另测锁、冲突、重放、子图依赖、保存重开和实际 WAV。当前 Renderer 对调度、控制、资源和生命周期的限制须能查询。M3 后续工具承接已经独立验证的能力。 [验收卡](../development/tasks/plan/m2-r-soundgraph.md) · [ADR 0007](../adr/0007-soundgraph-authoring-boundary.md)
+接口实现须用一个不依赖应用私有代码的消费者做完整参考图重建，另测锁、冲突、重放、子图依赖、保存重开和实际 WAV。当前 Renderer 对调度、控制、资源和生命周期的限制须能查询。M3 后续工具承接已经独立验证的能力。 验收卡 · ADR 0007
 
 子图公共操作覆盖创建与封装、创建和修改端口与映射、公开参数与自动化、定义和实例编辑与复制、版本与依赖、导入与导出、跨节点及子图连线、校验、试听和渲染。查询按公开能力、端口与参数、内部结构、指定控制与依赖、实际展开关系分层，调用方可按需读取。定义与实例各自有明确的修改、影响、版本升级和回退语义。
 
-编辑从现有 Core 事务入口提交，按同一修订和权限同时检查与提交受影响的定义、实例和外部连线。接口测试核对锁、草稿应用、幂等、撤销、非法批次回滚和修订冲突。正式函数、命令、版本和迁移在契约评审定稿。 [子图 SDK 任务](../development/tasks/plan/m2-r-soundgraph.md#m2-r-14-公共子图-sdk-与能力目录)
+编辑从现有 Core 事务入口提交，按同一修订和权限同时检查与提交受影响的定义、实例和外部连线。接口测试核对锁、草稿应用、幂等、撤销、非法批次回滚和修订冲突。正式函数、命令、版本和迁移在契约评审定稿。 子图 SDK 任务
 
 ## 第二批候选：事件能力与嵌套展开来源（M1-06／M2-R-12）
 
@@ -54,7 +54,7 @@ M2-R-14 在 `packages/sdk` 新增加性公共入口，全部经 `packages/*` 公
 - v4：`serializeV4Project`/`parseV4Project` 在 packages 内实现批准 v4 的公共读写（未知字段与旧格式边界给出定位诊断），
   `resolveV4ProjectSamples` 公开 13d 批准的素材解析形态，供外部宿主提供帧数据并注入会话 handle。
 - 兼容：既有类型、错误码、工程格式与 `apps/anae-editor` 未改；新增导出全部为候选，待评审后进入公共契约。
-  提案、A–L 证据与回归读数见 [M2-R-14 提案](../../work/batch3-20261206/proposals/m2-r-14-public-subgraph-sdk.md)。
+  提案、A–L 证据与回归读数见 M2-R-14 提案。
 
 **M2-R-10 Studio 接线（候选）**：普通画布只经 `apps/anae-editor/src/subgraph-adapter.ts` 使用公共 SDK；封装/导入/v4 读写/内部编辑保存均走该边界。画布内部编辑默认“同 id 新版本 + 显式升级选中实例”，不静默改变已有实例；图与目录撤销在同一历史条目；带定义或素材的工程统一写 v4，v1/v2 旧保存路径保留，v3 打开迁移为内存 v4。
 
@@ -71,4 +71,4 @@ M2-R-14 在 `packages/sdk` 新增加性公共入口，全部经 `packages/*` 公
 
 ## 第三批评审结论
 
-Developer A 已批准第三批有关公共 SDK、版本与撤销、v4 默认另存和内部布局的条款。旧版 Studio 打开原本兼容的工程后再次另存会丢失子图内部布局。以批准记录和 14d、14e 的补充约定为准。 [评审记录](../development/m2-r-third-batch-closeout-review.md)
+Developer A 已批准第三批有关公共 SDK、版本与撤销、v4 默认另存和内部布局的条款。旧版 Studio 打开原本兼容的工程后再次另存会丢失子图内部布局。以批准记录和 14d、14e 的补充约定为准。 评审记录

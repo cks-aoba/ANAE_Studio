@@ -1,9 +1,18 @@
 # Text Agent
 
-Reserved for M3. Text Agent development starts after the M2.5 acceptance gate.
+![ANAE Studio](docs/assets/anae-studio-logo.png)
 
-## Run the browser baseline
+This branch starts from the browser baseline. The planned Text Agent will use the Python SDK.
 
-Use Node.js 24 and run `npm ci`, then `npm run dev` from the repository root.
+## Quick start
 
-[Public contracts](docs/contracts/README.md) · [Architecture](docs/ARCHITECTURE.md)
+Use Node.js 24.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open the local URL printed by Vite. Run `npm test` for tests and `npm run build` for a production build.
+
+[Architecture](docs/ARCHITECTURE.md) · [Public contracts](docs/contracts/README.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
