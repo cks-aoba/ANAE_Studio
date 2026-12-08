@@ -1,6 +1,6 @@
-# SoundGraph Expand
+# Text Agent
 
-The independently accepted M2-R SoundGraph expansion baseline, including reusable subgraphs, typed ports, events, embedded samples, and project round-trips.
+Reserved for M3. Text Agent development starts after the M2.5 acceptance gate.
 
 ## Run the browser baseline
 
