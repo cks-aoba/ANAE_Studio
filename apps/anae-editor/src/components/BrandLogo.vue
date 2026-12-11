@@ -53,12 +53,12 @@ withDefaults(
   transition: fill 0.18s ease, stroke 0.18s ease;
 }
 
-:global([data-theme="dark"]) .logo-anae {
+:global(html[data-theme="dark"] .logo-anae) {
   fill: #ff3b30;
   filter: drop-shadow(0 0 8px rgba(255, 59, 48, 0.3));
 }
 
-:global([data-theme="dark"]) .logo-studio {
+:global(html[data-theme="dark"] .logo-studio) {
   fill: #f8fafc;
   stroke: rgba(10, 12, 18, 0.85);
   stroke-width: 18px;

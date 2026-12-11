@@ -2533,11 +2533,22 @@ export function createStudioController(options: StudioControllerOptions): Studio
         for (const [nodeId, binding] of Object.entries(authoritative.sampleBindings)) {
           sampleBindings[nodeId] = binding.assetId;
         }
+        // A selection may contain call nodes; the adapter needs the full catalog
+        // so nested definition references stay resolvable.
+        let catalog: readonly unknown[] = [];
+        try {
+          const info = await client.project(session);
+          catalog = (info.snapshot as unknown as {
+            readonly subgraphDefinitions?: readonly unknown[];
+          } | undefined)?.subgraphDefinitions ?? [];
+        } catch {
+          catalog = [];
+        }
         const wrapped = wrapSelectionForEditor({
           graph: current as never,
           selectedIds,
           modules: authoritative.modules as never,
-          definitions: [],
+          definitions: catalog as never,
           sampleBindings,
           version: "0.1.0",
           id,
@@ -2756,7 +2767,21 @@ export function createStudioController(options: StudioControllerOptions): Studio
         );
         if (found === undefined) throw new Error(t("error.definitionNotFound", { id, version }));
         const graph = definitionToGraph(found as never) as unknown as SoundGraph;
-        const positions = gridLayout(graph as never) as unknown as Record<string, CanvasPoint>;
+        // Internal canvas starts with a readable, non-overlapping arrangement
+        // (the shared grid helper spaces nodes closer than the card width).
+        const positions: Record<string, CanvasPoint> = {};
+        let column = 0;
+        let row = 0;
+        const place = (nodeId: string): void => {
+          positions[nodeId] = { x: 80 + column * 340, y: 90 + row * 330 };
+          column += 1;
+          if (column >= 3) {
+            column = 0;
+            row += 1;
+          }
+        };
+        for (const node of graph.nodes) place(node.id);
+        place('$output');
         const slots: Record<string, string> = {};
         const samples = Array.isArray(found["samples"]) ? found["samples"] : [];
         for (const sample of samples) {

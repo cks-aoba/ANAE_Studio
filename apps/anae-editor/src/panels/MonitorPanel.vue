@@ -335,10 +335,10 @@ onBeforeUnmount(() => {
 .monitor-metric-value {
   font-family: var(--anae-font-mono); font-size: 11px; color: var(--anae-text-primary); font-variant-numeric: tabular-nums;
 }
-.monitor-charts { display: flex; flex-direction: column; gap: 5px; flex: 1 1 auto; min-height: 0; }
-.monitor-chart { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 2px; min-height: 0; }
-.monitor-chart--wave { flex: 2 1 0; }
-.monitor-chart--spectrum { flex: 3 1 0; }
+.monitor-charts { display: flex; flex-direction: row; gap: 8px; flex: 1 1 auto; min-height: 0; }
+.monitor-chart { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 2px; min-height: 0; min-width: 0; }
+.monitor-chart--wave { flex: 1 1 0; }
+.monitor-chart--spectrum { flex: 1 1 0; }
 .monitor-chart-label { font-size: 10px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--anae-text-muted); }
 .monitor-canvas {
   display: block; width: 100%; height: 100%; min-height: 0; border: 1px solid var(--anae-border-subtle);

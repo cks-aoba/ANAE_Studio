@@ -110,15 +110,15 @@ function createSubgraph(): void {
 .subgraph-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .subgraph-id { min-width: 0; overflow: hidden; color: var(--anae-text-muted); font-family: var(--anae-font-mono); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .subgraph-count { flex: 0 0 auto; color: var(--anae-text-muted); font-size: 10px; }
-.subgraph-actions { display: flex; gap: 8px; }
+.subgraph-actions { display: flex; gap: 6px; min-width: 0; }
 
 /* Glass chips: 28px tall controls inside a 40px row rhythm. */
-.glass-chip { height: 28px; padding: 0 12px; border: 1px solid var(--anae-border-subtle); border-radius: var(--anae-radius-pill); background: var(--anae-bg-control); color: var(--anae-text-secondary); font-family: var(--anae-font-sans); font-size: 11px; font-weight: 600; cursor: pointer; transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, transform 0.16s ease; }
+.glass-chip { flex: 1 1 0; min-width: 0; height: 26px; padding: 0 6px; overflow: hidden; border: 1px solid var(--anae-border-subtle); border-radius: var(--anae-radius-pill); background: var(--anae-bg-control); color: var(--anae-text-secondary); font-family: var(--anae-font-sans); font-size: 10px; font-weight: 600; line-height: 24px; text-align: center; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease; }
 .glass-chip:hover:not(:disabled) { border-color: var(--anae-border-strong); background: var(--anae-bg-control-hover); color: var(--anae-text-primary); transform: translateY(-1px); }
 .glass-chip.primary { border-color: var(--anae-accent-primary); background: var(--anae-accent-primary-soft); color: var(--anae-accent-primary); }
 .glass-chip.danger { border-color: var(--anae-accent-danger-bg); color: var(--anae-accent-danger); }
 .glass-chip.danger:hover:not(:disabled) { border-color: var(--anae-accent-danger); background: var(--anae-accent-danger-bg); color: var(--anae-accent-danger); }
-.glass-chip.block { width: 100%; height: 32px; }
+.glass-chip.block { flex: 0 0 auto; width: 100%; height: 32px; line-height: 30px; }
 .glass-chip:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 
 .create-form { display: flex; flex: 0 0 auto; flex-direction: column; gap: 8px; }
