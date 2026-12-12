@@ -1,9 +1,8 @@
 # ANAE Python SDK
 
 ![ANAE Studio](docs/assets/anae-studio-logo.png)
+<img width="2048" height="1152" alt="图片" src="https://github.com/user-attachments/assets/eb5fe4a3-0394-4be0-8892-f3f0dea3a83c" />
 
-This branch contains the Python authoring SDK for ANAE: the readable `anae`
-script facade, the graph ↔ Python code view and the HTTP code-editor backend.
 
 **Current version: 0.3.0** — see [VERSION](VERSION), [CHANGELOG](CHANGELOG.md) and
 [version rules](docs/versioning.md). SoundGraph schema stays `0.2.0`; the v4
@@ -48,7 +47,7 @@ ANAE starts with game sound effects and procedural game audio. The engine is des
 
 The architecture follows a programming model. Basic DSP is the instruction set, SoundGraph is the programming language, ANAE Core is the execution environment, ANAE Studio is the IDE, ANAE Agent is the programmer, and the community sound library is the standard library.
 
-[ANAE Literature Review and Technical Report](https://persona.yuris.top/entry/3062fa86-5765-4cf5-a12f-4fe5c5613219)
+[ANAE Literature Review and Technical Report](https://persona.yuris.top/entry/ANAE-Tech-Report)
 
 ## Repository status
 
