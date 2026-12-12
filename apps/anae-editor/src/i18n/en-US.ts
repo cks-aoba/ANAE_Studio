@@ -285,6 +285,8 @@ export const enUS: Readonly<Record<MessageKey, string>> = {
   "monitor.empty": "Use “Analyze project” or Preview to see waveform and spectrum.",
   "monitor.loading": "Rendering analysis…",
   "monitor.peak": "Peak",
+  "monitor.left": "L peak",
+  "monitor.right": "R peak",
   "monitor.rms": "RMS",
   "monitor.frames": "Frames",
   "monitor.waveform": "Waveform",

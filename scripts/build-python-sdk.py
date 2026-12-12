@@ -1,9 +1,9 @@
 """Build and smoke-check the `anae-sdk` wheel (M2.5-15).
 
-Usage (from the migration worktree root):
+Usage (from the repository root):
 
     python -B scripts/build-python-sdk.py
-    python -B scripts/build-python-sdk.py --out work/m2-5-sdk-facade/dist
+    python -B scripts/build-python-sdk.py --out dist/python-sdk
 
 The script builds the wheel from `packages/anae-core/python`, prints its path,
 sha256 and metadata version, and verifies that the production module catalog is
@@ -15,14 +15,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_DIR = ROOT / "packages" / "anae-core" / "python"
-DEFAULT_OUT = ROOT / "work" / "m2-5-sdk-facade" / "dist"
+#: ``dist/`` is git-ignored, so the documented install path is the same for every
+#: checkout and does not depend on a task folder under ``work/``.
+DEFAULT_OUT = ROOT / "dist" / "python-sdk"
 
 
 def main() -> int:
@@ -33,10 +37,17 @@ def main() -> int:
     package_dir = Path(args.package_dir).resolve()
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Build from a copy so ``pip wheel`` cannot leave an egg-info/build directory
+    # inside the source tree (they showed up as untracked files during M2.5-15b).
+    staging = Path(tempfile.mkdtemp(prefix="anae-sdk-build-")) / "src"
+    shutil.copytree(
+        package_dir, staging,
+        ignore=shutil.ignore_patterns("build", "*.egg-info", "__pycache__", "dist"))
     command = [sys.executable, "-B", "-m", "pip", "wheel", "--no-deps",
-               "--no-build-isolation", str(package_dir), "-w", str(out_dir)]
+               "--no-build-isolation", str(staging), "-w", str(out_dir)]
     print("+", " ".join(command))
     completed = subprocess.run(command, cwd=str(ROOT))
+    shutil.rmtree(staging.parent, ignore_errors=True)
     if completed.returncode != 0:
         print("wheel build failed", file=sys.stderr)
         return completed.returncode

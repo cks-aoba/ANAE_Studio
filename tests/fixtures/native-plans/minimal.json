@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "anae-native-plan/1",
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "space-fixture",
+    "revision": 0,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "main",
+        "name": "Main",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "tone",
+        "moduleId": "anae.sine",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 330
+        },
+        "locked": true
+      },
+      {
+        "id": "level",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0.45
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "tone-level",
+        "from": {
+          "nodeId": "tone",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "level",
+          "portId": "audioIn"
+        }
+      }
+    ],
+    "timeline": [],
+    "output": {
+      "nodeId": "level",
+      "portId": "audioOut"
+    }
+  },
+  "sampleRate": 48000,
+  "blockFrames": 128,
+  "channels": 1,
+  "frames": 24000,
+  "seed": 42,
+  "assets": []
+}

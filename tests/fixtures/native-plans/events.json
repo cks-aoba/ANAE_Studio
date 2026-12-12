@@ -1,0 +1,122 @@
+{
+  "schemaVersion": "anae-native-plan/1",
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "m25-native-events",
+    "revision": 0,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "main",
+        "name": "Main",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "tone",
+        "moduleId": "anae.sine",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 220
+        }
+      },
+      {
+        "id": "open-source",
+        "moduleId": "anae.event-source",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "atSeconds": 0.1,
+          "intervalSeconds": 0.2,
+          "count": 3
+        }
+      },
+      {
+        "id": "close-source",
+        "moduleId": "anae.event-source",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "atSeconds": 0.25,
+          "intervalSeconds": 0.2,
+          "count": 2
+        }
+      },
+      {
+        "id": "gate",
+        "moduleId": "anae.gate",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {}
+      },
+      {
+        "id": "level",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0.35
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "tone-gate",
+        "from": {
+          "nodeId": "tone",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "gate",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "open-gate",
+        "from": {
+          "nodeId": "open-source",
+          "portId": "eventOut"
+        },
+        "to": {
+          "nodeId": "gate",
+          "portId": "open"
+        }
+      },
+      {
+        "id": "close-gate",
+        "from": {
+          "nodeId": "close-source",
+          "portId": "eventOut"
+        },
+        "to": {
+          "nodeId": "gate",
+          "portId": "close"
+        }
+      },
+      {
+        "id": "gate-level",
+        "from": {
+          "nodeId": "gate",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "level",
+          "portId": "audioIn"
+        }
+      }
+    ],
+    "timeline": [],
+    "output": {
+      "nodeId": "level",
+      "portId": "audioOut"
+    }
+  },
+  "sampleRate": 48000,
+  "blockFrames": 128,
+  "channels": 1,
+  "frames": 48000,
+  "seed": 42,
+  "assets": []
+}

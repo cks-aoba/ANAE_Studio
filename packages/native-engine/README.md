@@ -27,27 +27,38 @@ side.
 
 ## 1. Build
 
-Pinned dependencies are restored outside the repository (same pins as M2.5-02/09):
+Two pinned dependencies are restored outside the repository. Point the build at
+them with environment variables; the defaults keep the workspace copy this
+project was developed against, so an existing machine needs no change:
 
-| Dependency | Pin | Expected path (from the migration root) |
-| --- | --- | --- |
-| Zig | 0.15.2 (clang 20.1.2) | `../anae-m2-5-native-dsp/.m25-local/zig-wheel/ziglang/zig.exe` |
-| miniaudio | 0.11.26 commit `877ea4a7...` | `../anae-m2-5-native-dsp/.m25-local/miniaudio/miniaudio.{h,c}` |
+| Dependency | Pin | Where to get it | Default lookup |
+| --- | --- | --- | --- |
+| Zig | 0.15.2 (clang 20.1.2) | <https://ziglang.org/download/> (Windows x86_64 archive) | `../anae-m2-5-native-dsp/.m25-local/zig-wheel/ziglang/zig.exe` |
+| miniaudio | 0.11.26, commit `877ea4a7c2601c7b0f2a44e83dfac42e6470fea6` | <https://github.com/mackron/miniaudio> (`miniaudio.h` plus the two-line `miniaudio.c` wrapper) | `../anae-m2-5-native-dsp/.m25-local/miniaudio/` |
 
 ```powershell
-# from the migration root
+# once per machine, when the dependencies are not at the default paths
+$env:ANAE_ZIG = "C:\tools\zig-0.15.2\zig.exe"
+$env:ANAE_MINIAUDIO_DIR = "C:\tools\miniaudio-0.11.26"
+
+# from the repository root
 powershell -File packages/native-engine/build.ps1
 ```
 
-Outputs (also fingerprinted in `work/m2-5-native-engine/build/build.json`):
+The build fails with the pinned version, the download location and the variable
+name when a dependency is missing, instead of building with a different Zig.
 
-| Artifact | Bytes | sha256 |
-| --- | --- | --- |
-| `anae-native-run.exe` | 800,768 | `738ab864a151a20e94e5ac010c04f8a5b15e757dd47cc1580e219d9dd4718c39` |
-| `anae-selfcheck.exe` | 1,337,344 | `77299bcdf050fbf3b380080f268c5dc22dede5a8d9f655e13649d2c5a24050c4` |
-| `anae-native.wasm` (AudioWorklet reactor) | 3,988,653 | `c64f0ac66b3303b0288cb8dfaf6a04f855ddc9b1611a9ce820f7dbf7db9f2f94` |
-| `anae-native-run.wasm` (WASI CLI) | 4,146,443 | `593f07de25c2b80ed99a286a8fe57023d8893c34f875c72404a60cc589ec41e5` |
-| `anae-native.dll` (x86_64-windows-gnu) | 788,480 | `e8a59175465ffe542f495d41875f78a432f9c771df9ab76446cfe46102f50dcf` |
+Outputs (fingerprinted in `work/m2-5-native-engine/build/build.json`; the
+current build is the authority, older hashes in this file and in the delivery
+cards are historical):
+
+| Artifact | Purpose |
+| --- | --- |
+| `anae-native-run.exe` | offline runner: plan JSON in, PCM16 WAV out |
+| `anae-selfcheck.exe` | hard self-check and readings |
+| `anae-native.wasm` | AudioWorklet reactor used by the Chrome host |
+| `anae-native-run.wasm` | WASI CLI runner |
+| `anae-native.dll` | x86_64-windows-gnu shared library used by the Python SDK |
 
 Compile commands (what `build.ps1` runs):
 

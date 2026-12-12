@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { MessageKey } from "../i18n/index.ts";
 
 interface MonitorAnalysis {
@@ -37,6 +37,11 @@ const emit = defineEmits<{
 const waveCanvas = ref<HTMLCanvasElement | null>(null);
 const spectrumCanvas = ref<HTMLCanvasElement | null>(null);
 const analysis = ref<MonitorAnalysis | null>(null);
+/** Peak/RMS of the first two decoded channels, for the left/right readout. */
+const channelMetrics = ref<readonly { readonly peak: number; readonly rms: number }[]>([]);
+/** Only stereo material gets the per-channel cells; mono keeps one peak row. */
+const stereoMetrics = computed(() =>
+  channelMetrics.value.length > 1 ? channelMetrics.value : []);
 const decoding = ref(false);
 const decodeFailed = ref(false);
 
@@ -108,6 +113,11 @@ function measurePeakRms(source: readonly Float32Array[]): { readonly peak: numbe
     }
   }
   return { peak, rms: count === 0 ? 0 : Math.sqrt(sumSquares / count) };
+}
+
+/** Peak/RMS per channel so a stereo render can show left and right separately. */
+function measureChannels(source: readonly Float32Array[]): readonly { readonly peak: number; readonly rms: number }[] {
+  return source.slice(0, 2).map((channel) => measurePeakRms([channel]));
 }
 
 /**
@@ -223,6 +233,7 @@ async function analyzeWav(): Promise<void> {
   if (wav === null) {
     channels = [];
     analysis.value = null;
+    channelMetrics.value = [];
     decoding.value = false;
     decodeFailed.value = false;
     return;
@@ -235,11 +246,13 @@ async function analyzeWav(): Promise<void> {
   if (decoded === null) {
     channels = [];
     analysis.value = null;
+    channelMetrics.value = [];
     decodeFailed.value = true;
     return;
   }
   channels = decoded.channels;
   const measured = measurePeakRms(decoded.channels);
+  channelMetrics.value = measureChannels(decoded.channels);
   analysis.value = {
     peak: measured.peak,
     rms: measured.rms,
@@ -289,6 +302,15 @@ onBeforeUnmount(() => {
 
     <template v-else>
       <div class="monitor-metrics">
+        <span
+          v-for="(metric, index) in stereoMetrics"
+          :key="`channel-${index}`"
+          class="monitor-metric monitor-metric--channel"
+          :class="index === 0 ? 'monitor-metric--left' : 'monitor-metric--right'"
+        >
+          <span class="monitor-metric-label">{{ index === 0 ? t("monitor.left") : t("monitor.right") }}</span>
+          <code class="monitor-metric-value">{{ metric.peak.toFixed(4) }}</code>
+        </span>
         <span class="monitor-metric"><span class="monitor-metric-label">{{ t("monitor.peak") }}</span><code class="monitor-metric-value">{{ analysis === null ? "—" : analysis.peak.toFixed(4) }}</code></span>
         <span class="monitor-metric"><span class="monitor-metric-label">{{ t("monitor.rms") }}</span><code class="monitor-metric-value">{{ analysis === null ? "—" : analysis.rms.toFixed(4) }}</code></span>
         <span class="monitor-metric"><span class="monitor-metric-label">{{ t("monitor.frames") }}</span><code class="monitor-metric-value">{{ frames.toLocaleString("en-US") }}</code></span>
@@ -335,6 +357,8 @@ onBeforeUnmount(() => {
 .monitor-metric-value {
   font-family: var(--anae-font-mono); font-size: 11px; color: var(--anae-text-primary); font-variant-numeric: tabular-nums;
 }
+.monitor-metric--left .monitor-metric-value { color: var(--anae-signal-audio); }
+.monitor-metric--right .monitor-metric-value { color: var(--anae-accent-primary); }
 .monitor-charts { display: flex; flex-direction: row; gap: 8px; flex: 1 1 auto; min-height: 0; }
 .monitor-chart { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 2px; min-height: 0; min-width: 0; }
 .monitor-chart--wave { flex: 1 1 0; }

@@ -243,5 +243,89 @@ class CodeEditorTests(support.ApiTestCase):
         self.assertIn("render", response["diagnostics"][0]["message"])
 
 
+class CodeViewNameCollisionTests(support.ApiTestCase):
+    """M2.5-12a: generated names for awkward but valid node ids, over HTTP."""
+
+    def build_project(self, graph_id: str, ids: list[str],
+                      command_id: str) -> dict:
+        created = self.create_project(graph_id)
+        session_id = created["sessionId"]
+        operations = [{"type": "node.add", "node": {
+            "id": ids[0], "moduleId": "anae.white-noise",
+            "moduleVersion": "0.1.0", "layerId": "main", "parameters": {}}}]
+        for node_id in ids[1:]:
+            operations.append({"type": "node.add", "node": {
+                "id": node_id, "moduleId": "anae.gain",
+                "moduleVersion": "0.1.0", "layerId": "main",
+                "parameters": {"gain": 0.4}}})
+        for source, target in zip(ids, ids[1:]):
+            operations.append({"type": "connection.add", "connection": {
+                "id": f"{source}-{target}",
+                "from": {"nodeId": source, "portId": "audioOut"},
+                "to": {"nodeId": target, "portId": "audioIn"}}})
+        operations.append({"type": "output.set", "output": {
+            "nodeId": ids[-1], "portId": "audioOut"}})
+        applied = support.assert_ok(
+            self, self.command(session_id, operations, command_id=command_id),
+            context="build project")
+        self.assertEqual(applied["revision"]["graphRevision"], 1)
+        return {"sessionId": session_id, "revision": applied["revision"]}
+
+    def generated_source(self, session_id: str) -> dict:
+        return support.assert_ok(
+            self, self.client.get(f"/projects/{session_id}/code"),
+            context="get code view")
+
+    def test_reserved_node_ids_validate_preview_and_apply(self):
+        project = self.build_project("code-view-handles", ["graph", "project"],
+                                    "handles-build")
+        session_id = project["sessionId"]
+        source = self.generated_source(session_id)["source"]
+        self.assertIn("graph_2 = graph.add('noise.white', id='graph')", source)
+        self.assertIn("project_2 = graph.add('gain', id='project'", source)
+
+        validated = support.assert_ok(self, self.client.post(
+            f"/projects/{session_id}/code/validate", {"source": source}))
+        self.assertTrue(validated["valid"], validated["diagnostics"])
+        self.assertEqual(validated["diagnostics"], [])
+
+        preview = support.assert_ok(self, self.client.post(
+            f"/projects/{session_id}/code/preview", {"source": source}),
+            context="preview generated code")
+        self.assertTrue(preview["valid"], preview.get("diagnostics"))
+        self.assertEqual([node["id"] for node in preview["graph"]["nodes"]],
+                         ["graph", "project"])
+        self.assertEqual(preview["graph"]["output"]["nodeId"], "project")
+
+        applied = support.assert_ok(self, self.client.post(
+            f"/projects/{session_id}/code/apply",
+            {"source": source, "expectedRevision": 1}), context="apply generated code")
+        self.assertEqual(applied["applied"]["operations"], 0)
+        self.assertEqual(applied["revision"], project["revision"])
+
+    def test_suffix_collision_ids_preview_and_apply(self):
+        ids = ["a-b", "a_b", "a_b_2"]
+        project = self.build_project("code-view-suffix", ids, "suffix-build")
+        session_id = project["sessionId"]
+        source = self.generated_source(session_id)["source"]
+        self.assertIn("a_b_2_2 = graph.add('gain', id='a_b_2'", source)
+
+        preview = support.assert_ok(self, self.client.post(
+            f"/projects/{session_id}/code/preview", {"source": source}))
+        self.assertTrue(preview["valid"], preview.get("diagnostics"))
+        self.assertEqual([node["id"] for node in preview["graph"]["nodes"]], ids)
+
+        edited = source.replace("gain=0.4", "gain=0.25", 1)
+        applied = support.assert_ok(self, self.client.post(
+            f"/projects/{session_id}/code/apply",
+            {"source": edited, "expectedRevision": 1}), context="apply edited code")
+        self.assertEqual(applied["revision"]["graphRevision"], 2)
+        self.assertEqual(applied["applied"]["operations"], 1)
+        graph = self.graph(session_id)["graph"]
+        self.assertEqual({node["id"]: node.get("parameters", {}).get("gain")
+                          for node in graph["nodes"]},
+                         {"a-b": None, "a_b": 0.25, "a_b_2": 0.4})
+
+
 if __name__ == "__main__":
     unittest.main()

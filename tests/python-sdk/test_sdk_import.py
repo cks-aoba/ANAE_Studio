@@ -20,9 +20,16 @@ from anae_sdk import Sdk, create_sdk, unwrap
 
 class PublicImportTests(unittest.TestCase):
     def test_public_import_and_version(self):
+        import anae
         import anae_sdk
 
-        self.assertEqual(anae_sdk.__version__, "0.1.0")
+        # The distribution version is owned by pyproject.toml; the two facade
+        # packages ship in the same wheel, so both report it. Pinning the
+        # distribution instead of a literal catches a version that was bumped in
+        # one place only (M2.5-15a found anae_sdk stuck on 0.1.0).
+        self.assertEqual(anae_sdk.__version__, support.distribution_version())
+        self.assertEqual(anae.__version__, support.distribution_version())
+        self.assertRegex(anae_sdk.__version__, r"^[0-9]+\.[0-9]+\.[0-9]+$")
         for name in ("create_sdk", "Sdk", "ProjectSession", "EventLog", "unwrap",
                      "failure", "ok", "ERROR_CODES", "sdk_failure", "default_document",
                      "serialize_document", "parse_pcm16_wav", "analyze_samples"):
