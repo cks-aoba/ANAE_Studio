@@ -285,6 +285,8 @@ export const jaJP: Readonly<Record<MessageKey, string>> = {
   "monitor.empty": "「プロジェクトを解析」または試聴で波形とスペクトルを表示します。",
   "monitor.loading": "解析中…",
   "monitor.peak": "ピーク",
+  "monitor.left": "L ピーク",
+  "monitor.right": "R ピーク",
   "monitor.rms": "RMS",
   "monitor.frames": "フレーム数",
   "monitor.waveform": "波形",

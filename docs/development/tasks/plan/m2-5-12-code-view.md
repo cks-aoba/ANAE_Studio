@@ -82,3 +82,23 @@ python -B work/m2-5-sdk-facade/run-evidence.py
 
 **证据**：`work/m2-5-sdk-facade/results.json`（`codeView` 段）、`logs/`、`out/graph-view.py`、`out/quick-start.*`。
 
+## 返修记录 · 2026-12-12（M2.5-12a）
+
+**状态**：Programmer 自测通过，待 Tech Leader 复验。完整读数见
+[返修报告](../../m2-5-integration-repair-report.md)。
+
+- 复现：`work/m2-5-integration-repair/sdk/repro-code-view.py`，修复前三组有效工程分别报
+  `AttributeError`、`InvalidSchema: code view did not create a 'project' handle`、
+  `InvalidGraph: Input a_b_2.audioIn already has a source`；修复后三组往返一致。
+- 根因与修复：`_Names.unique` 只按输入名称计数，未登记已发出的后缀，也没有保留脚本句柄。现在
+  登记全部已分配名称（含后缀），预留 `anae`/`project`/`graph`/`subgraph` 与校验黑名单，冲突时按
+  `base`、`base_2`、`base_3` 探测；超过 40 字符的 id 截断后接 8 位摘要。
+- 同类缺陷一并修复：子图事件端口属性被校验器误拒（改为识别节点句柄上的端口属性，同时保留
+  `node.session`/`node.save()` 等拒绝）；`id`/`class` 之类参数名改用 `parameters={...}` 映射；
+  非标识符端口名改为明确抛 `UnsupportedCapability`。
+- 测试：新增 `tests/python-sdk/test_code_view_names.py`（20 项：三个报告用例、有效 id 审计族、
+  子图/图层/采样/子图变量冲突、重复导出导入、分配器边界、属性白名单回归）与
+  `tests/anae-api/test_code_editor.py` 的 2 项 HTTP 预览/应用回归。
+- 读数：SDK 155/155、API 63/63；独立安装 wheel 后四组命名往返与“图层+包络+子图+内嵌采样”
+  组合工程往返通过，图、定义、采样绑定相等，WAV 逐字节相同。
+

@@ -10,9 +10,11 @@
 # Intermediates and the Zig cache go to the shared local area
 #   .migration-local/build/native-engine
 #
-# Pinned dependencies live outside the repository (see README.md):
-#   Zig 0.15.2:  <workspace>/anae-m2-5-native-dsp/.m25-local/zig-wheel/ziglang/zig.exe
-#   miniaudio 0.11.26: <workspace>/anae-m2-5-native-dsp/.m25-local/miniaudio/miniaudio.{h,c}
+# Pinned dependencies (see README.md §1). Set ANAE_ZIG and ANAE_MINIAUDIO_DIR to
+# use a different checkout; the default keeps the workspace copy this project was
+# developed against, so existing machines keep working without a change.
+#   Zig 0.15.2:        $env:ANAE_ZIG           = path to zig.exe
+#   miniaudio 0.11.26: $env:ANAE_MINIAUDIO_DIR = directory with miniaudio.h/.c
 #
 # Run from anywhere:
 #   powershell -File packages/native-engine/build.ps1
@@ -23,8 +25,8 @@ $here = $PSScriptRoot
 $repo = (Resolve-Path (Join-Path $here '..\..')).Path
 $workspace = (Resolve-Path (Join-Path $repo '..')).Path
 $nativeDsp = Join-Path $workspace 'anae-m2-5-native-dsp'
-$zig = Join-Path $nativeDsp '.m25-local\zig-wheel\ziglang\zig.exe'
-$miniaudio = Join-Path $nativeDsp '.m25-local\miniaudio'
+$zig = if ($env:ANAE_ZIG) { $env:ANAE_ZIG } else { Join-Path $nativeDsp '.m25-local\zig-wheel\ziglang\zig.exe' }
+$miniaudio = if ($env:ANAE_MINIAUDIO_DIR) { $env:ANAE_MINIAUDIO_DIR } else { Join-Path $nativeDsp '.m25-local\miniaudio' }
 $source = Join-Path $here 'src'
 $include = Join-Path $here 'include'
 
@@ -35,10 +37,14 @@ New-Item -ItemType Directory -Force -Path $buildDir, $objDir, $logDir | Out-Null
 $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $repo '.migration-local\zig-cache'
 
 if (-not (Test-Path -LiteralPath $zig)) {
-    throw "Zig 0.15.2 was not found at $zig. Restore the pinned toolchain described in README.md."
+    throw ("Zig 0.15.2 was not found at $zig. Download the 0.15.2 Windows x86_64 " +
+           "archive from https://ziglang.org/download/ , unpack it, and set " +
+           "`$env:ANAE_ZIG to the zig.exe path (see packages/native-engine/README.md §1).")
 }
 if (-not (Test-Path -LiteralPath (Join-Path $miniaudio 'miniaudio.h'))) {
-    throw "miniaudio 0.11.26 was not found at $miniaudio. Restore the pinned dependency described in README.md."
+    throw ("miniaudio 0.11.26 was not found at $miniaudio. Fetch miniaudio.h and " +
+           "miniaudio.c at commit 877ea4a7c2601c7b0f2a44e83dfac42e6470fea6 and set " +
+           "`$env:ANAE_MINIAUDIO_DIR to that directory (see packages/native-engine/README.md §1).")
 }
 if (-not (Test-Path -LiteralPath (Join-Path $miniaudio 'miniaudio.c'))) {
     throw "miniaudio.c is missing at $miniaudio (expected the 2-line implementation wrapper)."

@@ -49,7 +49,10 @@ from .project_io import default_document, document_from_project_text, serialize_
 from .session import ProjectSession
 from .sdk import Sdk, create_sdk
 
-__version__ = "0.1.0"
+#: The ``anae-sdk`` distribution version (``pyproject.toml``); ``anae``,
+#: ``anae_sdk`` and ``anae_core`` ship in one wheel, so the two facade packages
+#: report it. ``anae_core.__version__`` tracks the SoundGraph contract instead.
+__version__ = "0.3.0"
 
 __all__ = [
     "CoreResultError",

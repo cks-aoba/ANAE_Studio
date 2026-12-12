@@ -1,4 +1,13 @@
 import type { CodeLanguage } from "./highlightCode.ts";
+import {
+  HTTP_API_VERSION,
+  PRODUCTION_MODULE_COUNT,
+  PROJECT_FORMAT_VERSION,
+  RELEASE_VERSION,
+  SDK_WHEEL_NAME,
+  SOUNDGRAPH_SCHEMA_VERSION,
+  SUBGRAPH_DEFINITION_VERSION,
+} from "./sdkVersion.ts";
 
 export type DocGroupId = "getting-started" | "core-workflow" | "advanced" | "reference";
 
@@ -325,11 +334,16 @@ export const DOC_SECTIONS: readonly DocSection[] = [
     number: "01",
     title: "运行前准备",
     group: "getting-started",
-    summary: "配置源码运行路径、构建原生引擎库并运行官方示例。",
+    summary: "安装 SDK、准备原生引擎库、运行官方示例，并区分产品、SDK、Schema 与工程格式的版本。",
     blocks: [
       {
         kind: "paragraph",
-        text: "当前仓库还没有发布到 PyPI，先用源码路径运行（在迁移工作树根目录）：",
+        text: `当前发行版 ${RELEASE_VERSION} 的 wheel 可以在本仓库本地构建和安装，**尚未上传 PyPI**。三条安装路径都能用：源码路径、本地构建的 wheel，以及从源码目录直接 pip 安装。`,
+      },
+      { kind: "subheading", id: "setup-source", text: "用源码路径运行" },
+      {
+        kind: "paragraph",
+        text: "在仓库根目录把包目录放进 Python 路径，不写 site-packages，最适合边改边跑：",
       },
       {
         kind: "code-tabs",
@@ -338,7 +352,7 @@ export const DOC_SECTIONS: readonly DocSection[] = [
             id: "ps",
             label: "PowerShell",
             language: "powershell",
-            code: `# PowerShell
+            code: `# PowerShell（仓库根目录）
 $env:PYTHONPATH = "packages/anae-core/python"
 python -c "import anae; print(anae.__version__)"`,
           },
@@ -346,31 +360,121 @@ python -c "import anae; print(anae.__version__)"`,
             id: "bash",
             label: "bash / zsh",
             language: "bash",
-            code: `# bash / zsh
+            code: `# bash / zsh（仓库根目录）
 export PYTHONPATH="packages/anae-core/python"
+python -c "import anae; print(anae.__version__)"`,
+          },
+        ],
+      },
+      { kind: "subheading", id: "setup-wheel", text: "本地构建并安装 wheel" },
+      {
+        kind: "paragraph",
+        text: `构建脚本把包打成 \`${SDK_WHEEL_NAME}\`，并检查生产模块目录在包里、元数据版本与 \`anae.__version__\` 一致：`,
+      },
+      {
+        kind: "code-tabs",
+        tabs: [
+          {
+            id: "ps",
+            label: "PowerShell",
+            language: "powershell",
+            code: `python -B scripts/build-python-sdk.py
+# 输出 dist/python-sdk/${SDK_WHEEL_NAME}
+
+python -m pip install --no-deps "dist/python-sdk/${SDK_WHEEL_NAME}"
+python -c "import anae; print(anae.__version__)"`,
+          },
+          {
+            id: "bash",
+            label: "bash / zsh",
+            language: "bash",
+            code: `python -B scripts/build-python-sdk.py
+python -m pip install --no-deps "dist/python-sdk/${SDK_WHEEL_NAME}"
 python -c "import anae; print(anae.__version__)"`,
           },
         ],
       },
       {
         kind: "paragraph",
-        text: "渲染需要原生引擎库：",
+        text: "不想装进当前环境时，用 `--target` 装到独立目录，再用 `PYTHONPATH` 指向它；隔离验证和 CI 都是这么做的：",
       },
       {
         kind: "code",
         language: "powershell",
         label: "PowerShell",
-        code: `powershell -File packages/native-engine/build.ps1`,
+        code: `python -m pip install --no-index --no-deps --target work/sdk-installed "dist/python-sdk/${SDK_WHEEL_NAME}"
+$env:PYTHONPATH = (Resolve-Path work/sdk-installed).Path
+python -c "import anae, anae_sdk, anae_core; print(anae.__version__)"`,
+      },
+      {
+        kind: "paragraph",
+        text: "也可以跳过打包，直接从包目录安装：",
+      },
+      {
+        kind: "code",
+        language: "bash",
+        label: "bash",
+        code: `python -m pip install packages/anae-core/python`,
+      },
+      { kind: "subheading", id: "setup-native", text: "原生引擎库" },
+      {
+        kind: "paragraph",
+        text: "wheel 里只有纯 Python 代码，不含平台相关的 `anae-native.dll`。需要渲染、导出 WAV 或分析音频时，先构建原生库：",
+      },
+      {
+        kind: "code",
+        language: "powershell",
+        label: "PowerShell",
+        code: `powershell -File packages/native-engine/build.ps1
+# 产物：work/m2-5-native-engine/build/anae-native.dll`,
+      },
+      {
+        kind: "paragraph",
+        text: "SDK 默认按 `work/m2-5-native-engine/build/anae-native.dll` 查找；库在别处时设置环境变量 `ANAE_NATIVE_LIBRARY`，或在打开工程时传 `library_path=`：",
+      },
+      {
+        kind: "code",
+        language: "python",
+        label: "Python",
+        code: `import os
+os.environ["ANAE_NATIVE_LIBRARY"] = r"D:\\builds\\anae-native.dll"
+
+import anae
+project = anae.Project(library_path=r"D:\\builds\\anae-native.dll")`,
       },
       {
         kind: "callout",
         tone: "info",
-        title: "懒加载原生引擎提示",
-        text: "如果库在别的路径，设置环境变量 `ANAE_NATIVE_LIBRARY` 指向 `anae-native.dll`。只用 Python 做编辑、保存、代码视图时不需要 DLL；一调用 `render()` / `export()` 才会懒加载并给出构建提示。",
+        title: "哪些功能不需要 DLL",
+        text: "建图、改参数、保存/打开工程、代码视图（`to_code` / `from_code`）和 HTTP 编辑接口都只用 Python。一旦调用 `render()` / `export()` / `analyze()`，SDK 才懒加载原生库；找不到时报 `Unavailable`，提示构建命令和 `ANAE_NATIVE_LIBRARY`，不会静默返回静音。",
+      },
+      {
+        kind: "callout",
+        tone: "warning",
+        title: "当前平台支持",
+        text: "Windows x64 是唯一完整验证过的平台（原生 DLL 由 Zig + miniaudio 构建，WASAPI 输出已验证）。Linux/macOS 需要自行构建原生库，构建脚本当前只覆盖 Windows；纯 Python 的编辑、保存和代码视图在三平台都可用。",
+      },
+      { kind: "subheading", id: "setup-verify", text: "验证安装" },
+      {
+        kind: "paragraph",
+        text: "下面这段只用 Python 部分，因此没有 DLL 也能跑通；输出应当依次是版本号、模块数和一个工程对象：",
+      },
+      {
+        kind: "code",
+        language: "python",
+        label: "Python",
+        code: `import anae
+
+print(anae.__version__)                        # ${RELEASE_VERSION}
+print(len(anae.default_catalog().definitions))  # ${PRODUCTION_MODULE_COUNT}
+project = anae.Project()
+with project.edit() as graph:
+    graph.output(graph.add("sine"))
+print(project.code.splitlines()[0])`,
       },
       {
         kind: "paragraph",
-        text: "直接跑官方示例：",
+        text: "仓库内还可以直接跑官方示例：",
       },
       {
         kind: "code",
@@ -379,6 +483,28 @@ python -c "import anae; print(anae.__version__)"`,
         code: `python -B examples/python-sdk/quick-start.py
 python -B examples/python-sdk/sound-design.py
 python -B examples/python-sdk/code-roundtrip.py`,
+      },
+      { kind: "subheading", id: "setup-versions", text: "版本对照" },
+      {
+        kind: "paragraph",
+        text: "产品、SDK、公共 Schema、生产模块、子图定义、工程格式和 HTTP API 各自独立升版，看到 0.2.0 不一定代表过期：",
+      },
+      {
+        kind: "table",
+        headers: ["对象", "当前版本", "说明"],
+        rows: [
+          ["ANAE Studio 产品", `\`${RELEASE_VERSION}\``, "前端、FastAPI 与 Python SDK 一起发行的产品版本"],
+          ["ANAE Python SDK（`anae-sdk`）", `\`${RELEASE_VERSION}\``, `\`anae\` / \`anae_sdk\` / \`anae_core\` 三个包，wheel 名为 \`${SDK_WHEEL_NAME}\``],
+          ["SoundGraph Schema", `\`${SOUNDGRAPH_SCHEMA_VERSION}\``, "公共执行图契约；图的形状不变就不升"],
+          ["生产模块目录", `${PRODUCTION_MODULE_COUNT} 个定义 / 27 个模块 ID`, "`sample.player` 同时有 0.1.0 与 0.2.0"],
+          ["子图定义 `schemaVersion`", `\`${SUBGRAPH_DEFINITION_VERSION}\``, "0.3.0 表示子图内部可以带采样槽；0.2.0 定义仍可读"],
+          ["工程文件格式", `\`${PROJECT_FORMAT_VERSION}\``, "`.anae` 工程封装，旧文件保持可读"],
+          ["HTTP API", `\`${HTTP_API_VERSION}\``, "路径前缀 `/api/anae/v1`"],
+        ],
+      },
+      {
+        kind: "paragraph",
+        text: "`scripts/check-version-consistency.py` 会把上表与 `VERSION`、`package.json`、`pyproject.toml`、`anae.__version__` 和各契约常量逐项比对，版本漂移会让检查失败。",
       },
     ],
   },
@@ -1200,7 +1326,7 @@ print(anae.Audio, anae.Analysis, anae.Sample, anae.Layer, anae.Subgraph)`,
     number: "14",
     title: "边界与常见问题",
     group: "reference",
-    summary: "原生引擎加载、修订号规则、代码视图边界、打包计划与 Agent 安全隔离。",
+    summary: "原生引擎加载、修订号规则、代码视图边界、wheel 安装与 Agent 安全隔离。",
     blocks: [
       {
         kind: "faq",
@@ -1232,8 +1358,8 @@ print(anae.Audio, anae.Analysis, anae.Sample, anae.Layer, anae.Subgraph)`,
           },
           {
             id: "faq-pip",
-            question: "能安装成 pip install anae 吗？",
-            answer: "还没有发布包。当前用 `PYTHONPATH=packages/anae-core/python`；打包（wheel + 平台 DLL + catalog）在后续任务。",
+            question: "能安装成 pip install anae-sdk 吗？",
+            answer: `PyPI 上还没有这个包。现在用本地 wheel 安装：\`python -B scripts/build-python-sdk.py\` 生成 \`dist/python-sdk/${SDK_WHEEL_NAME}\`，再 \`python -m pip install --no-deps\` 安装它；也可以 \`python -m pip install packages/anae-core/python\` 直接从源码目录装，或用 \`PYTHONPATH=packages/anae-core/python\` 不安装直接跑。`,
           },
           {
             id: "faq-agent",

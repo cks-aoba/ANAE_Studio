@@ -2346,7 +2346,9 @@ export function createStudioController(options: StudioControllerOptions): Studio
       monitor = { ...monitor, loading: true };
       emit();
       try {
-        const rendered = await client.renderWav(session, { durationSeconds, channels: 1 });
+        // Analyse in stereo even when the graph is mono: the monitor shows a
+        // left/right peak readout, and a mono render would hide that section.
+        const rendered = await client.renderWav(session, { durationSeconds, channels: 2 });
         monitor = {
           wav: rendered.wav,
           sha256: rendered.wavSha256,

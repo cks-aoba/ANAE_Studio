@@ -3,27 +3,33 @@
 FastAPI adapter over the formal Python SDK (`packages/anae-core/python/anae_sdk`).
 One process-wide `Sdk` owns the native library and the production module catalog;
 one `ProjectSession` per open project (one authoritative session per canonical
-project path since 08a). The normal Studio homepage (`/`) and
-`/migration.html` use the FastAPI/Python canvas; `/web-audio.html` keeps the old
-Web Audio editor only as a named migration comparison. Python callers, the
-browser and any other HTTP client see the same authoritative state and
-revision/event stream.
+project path since 08a). The normal Studio homepage (`/`) serves the built
+Studio, whose canvas is the FastAPI/Python app. The earlier browser-only Web
+Audio editor is retired: `/web-audio.html` is not built and not served.
+`/migration.html` is kept as an alias of the same app for older evidence links.
+Python callers, the browser and any other HTTP client see the same authoritative
+state and revision/event stream.
 
 The contract is `docs/contracts/anae-http-api.md`.
 
-## Run (from the migration worktree root)
+## Run (from the repository root)
 
 ```powershell
-$env:PYTHONPATH = ".migration-local/python;packages/anae-core/python"
-$env:ANAE_SESSIONS_DIR = "work/m2-5-fastapi/sessions"
+# first time only: service dependencies in their own environment
+python -m venv .venv
+.venv/Scripts/python -m pip install -r services/anae-api/requirements.txt
+
+$env:PYTHONPATH = "packages/anae-core/python"
+$env:ANAE_SESSIONS_DIR = "work/anae-studio-sessions"
 $env:ANAE_API_UI_DIR = "apps/anae-editor/dist"      # optional: serve the built Studio
-python -B -m uvicorn app:create_app --factory --app-dir services/anae-api --host 127.0.0.1 --port 5199
+.venv/Scripts/python -m uvicorn app:create_app --factory --app-dir services/anae-api --host 127.0.0.1 --port 5199
 ```
 
-Open `http://127.0.0.1:5199/` (normal Studio, FastAPI/Python). Build the Studio
-first with `npm.cmd run build:editor`; `/web-audio.html` serves the old editor for
-comparison. Without `ANAE_API_UI_DIR` the API is JSON-only and the page can be
-served by Vite (`npm.cmd run dev:editor`) with `?api=http://127.0.0.1:5199/api/anae/v1`.
+Open `http://127.0.0.1:5199/` (Studio, FastAPI/Python). Build the Studio first
+with `npm.cmd run build`; the same build also produces `/python-sdk.html`.
+Without `ANAE_API_UI_DIR` the API is JSON-only; `npm.cmd run dev` proxies
+`/api/anae` to port 5199, and `?api=http://127.0.0.1:5199/api/anae/v1` overrides
+the base URL per page. `GET /api/anae/v1/healthz` is the startup check.
 
 ## Configuration
 

@@ -549,7 +549,7 @@ with project.edit() as graph:
     def test_save_code_file(self):
         project = self._reference()
         self.addCleanup(project.close)
-        target = Path(support.REPO_ROOT) / "work" / "m2-5-sdk-facade" / "roundtrip.py"
+        target = Path(support.temp_dir(self, prefix="anae-save-code-")) / "roundtrip.py"
         project.save_code(target)
         rebuilt = anae.from_code(target.read_text(encoding="utf-8"))
         self.addCleanup(rebuilt.close)
@@ -580,9 +580,8 @@ class SoundDesignExpressivenessTests(unittest.TestCase):
                              rebuilt.render(duration=0.05).to_wav())
 
     def test_sample_import_binding_and_code_roundtrip(self):
-        wav = Path(support.REPO_ROOT) / "examples/python-sdk/out/quick-start.wav"
-        if not wav.exists():
-            self.skipTest("run examples/python-sdk/quick-start.py first")
+        directory = Path(support.temp_dir(self, prefix="anae-sample-code-"))
+        wav = support.write_test_wav(directory / "tone.wav", seconds=0.1)
         project = Project()
         self.addCleanup(project.close)
         sample = project.add_sample(wav, name="tone.wav")
@@ -595,7 +594,6 @@ class SoundDesignExpressivenessTests(unittest.TestCase):
             graph.output(gain)
         bindings = project.session.read_document()["sampleBindings"]
         self.assertEqual(bindings["sample-player"]["assetId"], sample.asset_id)
-        directory = Path(tempfile.mkdtemp(prefix="anae-sample-code-"))
         script = project.save_code(directory / "project.py")
         rebuilt = anae.from_code(script.read_text(encoding="utf-8"), base_dir=directory)
         self.addCleanup(rebuilt.close)
@@ -656,6 +654,69 @@ class SoundDesignExpressivenessTests(unittest.TestCase):
         self.addCleanup(rebuilt.close)
         self.assertEqual(len(rebuilt.subgraph_definitions), 2)
         self.assertEqual(rebuilt.session.read_graph(), project.session.read_graph())
+
+
+class CodeViewCapabilityGuardTests(unittest.TestCase):
+    """The documented rejections must be explicit, never silent data loss."""
+
+    def _project_with_document_patch(self, mutate):
+        project = Project()
+        self.addCleanup(project.close)
+        with project.edit() as graph:
+            osc = graph.add("sine")
+            graph.output(osc)
+        original = project.session.read_document
+
+        def patched():
+            document = original()
+            mutate(document)
+            return document
+
+        project.session.read_document = patched
+        return project
+
+    def test_definition_schema_0_3_0_is_rejected_with_a_message(self):
+        def mutate(document):
+            document["subgraphDefinitions"] = [{
+                "schemaVersion": "0.3.0",
+                "id": "anae.subgraph.slot-demo",
+                "version": "0.1.0",
+                "nodes": [],
+                "connections": [],
+            }]
+
+        project = self._project_with_document_patch(mutate)
+        with self.assertRaises(UnsupportedCapability) as raised:
+            project.to_code()
+        self.assertIn("0.3.0", str(raised.exception))
+        self.assertIn("sample slots", str(raised.exception))
+
+    def test_locked_node_is_rejected_with_a_message(self):
+        def mutate(document):
+            document["graph"]["nodes"][0]["locked"] = True
+
+        project = self._project_with_document_patch(mutate)
+        with self.assertRaises(UnsupportedCapability) as raised:
+            project.to_code()
+        self.assertIn("locked", str(raised.exception))
+
+    def test_locked_layer_is_rejected_with_a_message(self):
+        def mutate(document):
+            document["graph"]["layers"][0]["locked"] = True
+
+        project = self._project_with_document_patch(mutate)
+        with self.assertRaises(UnsupportedCapability) as raised:
+            project.to_code()
+        self.assertIn("locked", str(raised.exception))
+
+    def test_non_main_first_layer_is_rejected_with_a_message(self):
+        def mutate(document):
+            document["graph"]["layers"][0]["id"] = "body"
+
+        project = self._project_with_document_patch(mutate)
+        with self.assertRaises(UnsupportedCapability) as raised:
+            project.to_code()
+        self.assertIn("main", str(raised.exception))
 
 
 if __name__ == "__main__":

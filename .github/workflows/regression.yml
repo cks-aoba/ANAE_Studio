@@ -1,0 +1,102 @@
+name: Regression
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: regression-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  node:
+    name: Node tests and Studio build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-dist
+          path: apps/anae-editor/dist
+          retention-days: 7
+
+  native:
+    name: Windows engine, Core, SDK and HTTP
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/checkout@v4
+        with:
+          repository: mackron/miniaudio
+          ref: 877ea4a7c2601c7b0f2a44e83dfac42e6470fea6
+          path: work/miniaudio
+          persist-credentials: false
+      - run: python -m pip install ziglang==0.15.2 -r services/anae-api/requirements.txt
+      - name: Build the Windows DLL and its fingerprint before running API tests
+        shell: pwsh
+        run: |
+          $env:ANAE_ZIG = python -c "import ziglang, pathlib; print(pathlib.Path(ziglang.__file__).parent / 'zig.exe')"
+          $env:ANAE_MINIAUDIO_DIR = (Resolve-Path work/miniaudio).Path
+          ./packages/native-engine/build.ps1
+      - name: Run all native suites
+        shell: pwsh
+        run: |
+          $env:ANAE_NATIVE_LIBRARY = (Resolve-Path work/m2-5-native-engine/build/anae-native.dll).Path
+          foreach ($suite in 'python-core','python-sdk','anae-api') {
+            python -B -m unittest discover -s "tests/$suite" -v 2>&1 | Tee-Object -FilePath "$suite.log"
+            if ($LASTEXITCODE -ne 0 -or (Select-String -Path "$suite.log" -Pattern 'OK \(skipped=' -Quiet)) {
+              throw "$suite failed or skipped tests"
+            }
+          }
+
+  python-package:
+    name: Wheel build and isolated install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "setuptools>=68" wheel
+      - name: Build the wheel
+        run: python -B scripts/build-python-sdk.py --out dist/python-sdk
+      - name: Install it into an isolated directory and import it
+        run: |
+          wheel=$(ls dist/python-sdk/anae_sdk-*.whl)
+          python -m pip install --no-index --no-deps --target dist/installed "$wheel"
+          PYTHONPATH=dist/installed python -B -S -c "import anae, anae_sdk, anae_core; print(anae.__version__, anae_sdk.__version__, anae_core.__version__)"
+          PYTHONPATH=dist/installed python -B -S -c "import anae; p = anae.Project(); print(p.code.splitlines()[0]); p.close()"
+      - name: Version consistency
+        run: python -B scripts/check-version-consistency.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anae-sdk-wheel
+          path: dist/python-sdk/*.whl
+          retention-days: 7

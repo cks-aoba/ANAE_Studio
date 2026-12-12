@@ -564,6 +564,38 @@ export function nextDefinitionVersion(version: string): string {
   return `${match[1]}.${match[2]}.${Number(match[3]) + 1}`;
 }
 
+/**
+ * Highest existing version of one definition id in the catalog.
+ *
+ * "Save as new version" used to bump the version of the definition that was
+ * opened; editing an older row then computed a version that already existed, the
+ * document validator rejected it and the save appeared to hang. Bumping from the
+ * catalog maximum always produces a free version.
+ */
+export function latestDefinitionVersion(
+  catalog: readonly SubgraphDefinition[], id: string,
+): string | null {
+  let best: readonly [number, number, number] | null = null;
+  let bestVersion: string | null = null;
+  for (const definition of catalog) {
+    if (definition.id !== id) continue;
+    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(definition.version.trim());
+    if (match === null) continue;
+    const triple: readonly [number, number, number] = [
+      Number(match[1]), Number(match[2]), Number(match[3]),
+    ];
+    const newer = best === null
+      || triple[0] > best[0]
+      || (triple[0] === best[0] && triple[1] > best[1])
+      || (triple[0] === best[0] && triple[1] === best[1] && triple[2] > best[2]);
+    if (newer) {
+      best = triple;
+      bestVersion = definition.version;
+    }
+  }
+  return bestVersion;
+}
+
 /** Compose the internal editing graph from one definition (no host call layer). */
 export function definitionToGraph(definition: SubgraphDefinition): SoundGraph {
   const layerIds: string[] = [];
@@ -686,7 +718,9 @@ export function saveEditedDefinition(input: {
 }> {
   const edited = graphToDefinition(input.base, input.internalGraph, input.sampleSlots);
   if (!edited.ok) return edited;
-  const nextVersion = nextDefinitionVersion(input.base.version);
+  const baseVersion = latestDefinitionVersion(input.catalog, input.base.id)
+    ?? input.base.version;
+  const nextVersion = nextDefinitionVersion(baseVersion);
   // SDK gap workaround: copySubgraphDefinition() validates in isolation and so
   // rejects nested calls. Build the new version here and validate it against the
   // whole catalog through the public document validator instead.

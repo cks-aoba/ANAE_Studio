@@ -416,7 +416,12 @@ const nodeViews = computed<readonly NodeView[]>(() => {
     const inputs = definition?.inputs ?? [];
     const outputs = definition?.outputs ?? [];
     const portRows = Math.max(inputs.length, outputs.length, 1);
-    const params: NodeParameterControl[] = (definition?.parameters ?? []).map((def) => {
+    const params: NodeParameterControl[] = (definition?.parameters ?? [])
+      // `sampleId` is the internal handle of the bound asset, not a sound
+      // parameter: editing it would point the card at a handle that does not
+      // exist while the sample binding stays on the old file.
+      .filter((def) => !(node.moduleId === "anae.sample-player" && def.id === "sampleId"))
+      .map((def) => {
       const key = paramKey(node.id, def.id);
       const live = liveParamValues[key];
       const serverVal = node.parameters[def.id] ?? def.default;
@@ -552,6 +557,14 @@ function fitToGraph(): void {
     maxX = Math.max(maxX, nv.x + NODE_WIDTH);
     maxY = Math.max(maxY, nv.y + nv.height);
   }
+  // The terminal OUTPUT card is UI-only and not part of `nodeViews`; leaving it
+  // out of the bounds let "fit" (and the initial view) park it outside the
+  // visible canvas at 1366x768, where its port could not be clicked.
+  const terminal = outputNodePosition.value;
+  minX = Math.min(minX, terminal.x);
+  minY = Math.min(minY, terminal.y);
+  maxX = Math.max(maxX, terminal.x + NODE_WIDTH);
+  maxY = Math.max(maxY, terminal.y + OUTPUT_NODE_HEIGHT);
   const contentW = Math.max(1, maxX - minX);
   const contentH = Math.max(1, maxY - minY);
   const padX = 52;

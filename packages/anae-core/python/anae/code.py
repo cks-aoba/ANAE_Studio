@@ -32,6 +32,7 @@ from __future__ import annotations
 import ast
 import base64
 import copy
+import hashlib
 import keyword
 import re
 from pathlib import Path
@@ -121,25 +122,61 @@ def _format_points(points: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _safe_identifier(text: str) -> str:
-    name = re.sub(r"[^0-9a-zA-Z_]+", "_", str(text)).strip("_")
+    name = "".join(
+        character if character.isalnum() or character == "_" else "_"
+        for character in str(text))
+    name = name.strip("_")
     if not name:
         name = "node"
     if name[0].isdigit():
         name = f"n_{name}"
+    if not name.isidentifier():
+        name = re.sub(r"[^0-9a-zA-Z_]+", "_", str(text)).strip("_") or "node"
+        if name[0].isdigit():
+            name = f"n_{name}"
     if keyword.iskeyword(name):
         name = f"{name}_"
     return name
 
 
+#: Names the generated script already binds for its own handles. A node, layer,
+#: sample or subgraph variable that reuses one of them shadows the handle and the
+#: next statement calls a method on the wrong object, so they stay reserved.
+_SCRIPT_NAMES = frozenset({"anae", "project", "graph", "subgraph"})
+
+#: Longest variable name kept verbatim; longer document ids are truncated with a
+#: stable digest so generated lines stay readable without losing uniqueness.
+_MAX_NAME_CHARS = 40
+
+
+def _shorten_identifier(name: str, seed: str) -> str:
+    if len(name) <= _MAX_NAME_CHARS:
+        return name
+    digest = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:8]
+    return f"{name[:_MAX_NAME_CHARS - 9]}_{digest}"
+
+
 class _Names:
-    def __init__(self) -> None:
-        self._used: Dict[str, int] = {}
+    """Hand out unique, deterministic Python names for the generated script.
+
+    Every allocated name is remembered, including the ``_2``/``_3`` suffixes
+    derived from a collision: only then is a later seed that looks like an
+    earlier suffix distinguishable (``a-b`` and ``a_b`` both seed ``a_b``, so the
+    document id ``a_b_2`` must not reuse the name handed to the second one).
+    """
+
+    def __init__(self, reserved: Sequence[str] = ()) -> None:
+        self._used: set = set(_SCRIPT_NAMES) | set(_BLOCKED_NAMES) | set(reserved)
 
     def unique(self, seed: str) -> str:
-        name = _safe_identifier(seed)
-        count = self._used.get(name, 0)
-        self._used[name] = count + 1
-        return name if count == 0 else f"{name}_{count + 1}"
+        base = _shorten_identifier(_safe_identifier(seed), str(seed))
+        candidate = base
+        index = 1
+        while candidate in self._used:
+            index += 1
+            candidate = f"{base}_{index}"
+        self._used.add(candidate)
+        return candidate
 
 
 def _parameter_defaults(definition: Mapping[str, Any]) -> Dict[str, Any]:
@@ -192,10 +229,64 @@ def _connection_needs_source_port(definition: Mapping[str, Any],
 
 _ID_SAFE = re.compile(r"[^a-z0-9._-]+")
 
+#: ``Graph.add`` keyword arguments that are not parameter names. A definition may
+#: legitimately declare a parameter with one of these ids, so such a value has to
+#: travel through the ``parameters={...}`` mapping instead.
+_RESERVED_KEYWORDS = frozenset({"id", "layer", "sample", "parameters"})
+
 
 def _slug(text: str) -> str:
     cleaned = _ID_SAFE.sub("-", str(text).strip().lower()).strip("-")
     return cleaned or "node"
+
+
+def _keyword_safe(name: str) -> bool:
+    """Whether ``name`` can be emitted as a Python keyword argument."""
+
+    return (name.isidentifier() and not keyword.iskeyword(name)
+            and name not in _RESERVED_KEYWORDS)
+
+
+def _port_attribute(port_id: str, *, what: str) -> str:
+    """The attribute spelling of a port id, or ``UnsupportedCapability``."""
+
+    if port_id.isidentifier() and not keyword.iskeyword(port_id) \
+            and not port_id.startswith("_"):
+        return port_id
+    raise UnsupportedCapability(
+        f"the code view cannot spell the {what} port {port_id!r} as a Python "
+        "attribute; rename the port or set the output/trigger through the graph "
+        "commands instead")
+
+
+def _parameter_arguments(parameters: Mapping[str, Any],
+                         defaults: Mapping[str, Any],
+                         *,
+                         skip: Sequence[str] = ()) -> List[str]:
+    """Emit non-default parameters as keywords, or as one ``parameters`` mapping.
+
+    Parameter ids follow the document id pattern, which allows ``-`` and ``.``,
+    and a definition may also name a parameter ``id``/``layer``/``sample``.
+    Neither can be a Python keyword argument, so those values are passed as the
+    ``parameters={...}`` mapping that ``Graph.add`` also accepts.
+    """
+
+    keywords: List[str] = []
+    mapping: List[str] = []
+    for key, value in parameters.items():
+        name = str(key)
+        if name in skip:
+            continue
+        if name in defaults and value == defaults[name]:
+            continue
+        if _keyword_safe(name):
+            keywords.append(f"{name}={_format_value(value)}")
+        else:
+            mapping.append(f"{name!r}: {_format_value(value)}")
+    arguments = list(keywords)
+    if mapping:
+        arguments.append("parameters={" + ", ".join(mapping) + "}")
+    return arguments
 
 
 def _connection_arguments(connection: Mapping[str, Any], node_vars: Mapping[str, str],
@@ -386,10 +477,8 @@ def project_to_code(project: Any, *, include_project_creation: bool = True,
                     f"definition node module {module_key} is not in the catalog")
             arguments = [f"id={node_id!r}"]
             defaults = _parameter_defaults(module_definition)
-            for key2, value in (node.get("parameters") or {}).items():
-                if key2 in defaults and value == defaults[key2]:
-                    continue
-                arguments.append(f"{key2}={_format_value(value)}")
+            arguments.extend(_parameter_arguments(
+                node.get("parameters") or {}, defaults))
             module_name = _short_name(str(node.get("moduleId")),
                                       str(node.get("moduleVersion")), versions)
             lines.append(f"    {node_vars[node_id]} = subgraph.add({module_name!r}, "
@@ -506,12 +595,9 @@ def project_to_code(project: Any, *, include_project_creation: bool = True,
                     f"sample binding for {node_id} has no embedded asset")
             arguments.append(f"sample={sample_var}")
         defaults = _parameter_defaults(module_definition)
-        for key, value in (node.get("parameters") or {}).items():
-            if sample_var is not None and key == "sampleId":
-                continue
-            if key in defaults and value == defaults[key]:
-                continue
-            arguments.append(f"{key}={_format_value(value)}")
+        arguments.extend(_parameter_arguments(
+            node.get("parameters") or {}, defaults,
+            skip=("sampleId",) if sample_var is not None else ()))
         subgraph_variable = subgraph_vars.get(module_key)
         module_expression = (
             subgraph_variable if subgraph_variable is not None
@@ -555,7 +641,8 @@ def project_to_code(project: Any, *, include_project_creation: bool = True,
         if port_id == "audioOut" or (len(audio_outputs) == 1 and audio_outputs[0] == port_id):
             lines.append(f"    graph.output({node_names[node_id]})")
         else:
-            lines.append(f"    graph.output({node_names[node_id]}.{port_id})")
+            attribute = _port_attribute(port_id, what="graph output")
+            lines.append(f"    graph.output({node_names[node_id]}.{attribute})")
 
     for event in graph.get("timeline") or []:
         if not isinstance(event, Mapping):
@@ -565,8 +652,9 @@ def project_to_code(project: Any, *, include_project_creation: bool = True,
                 f"timeline event type {event.get('type')!r} is not supported by the code view")
         target = event.get("target") or {}
         node_id = str(target.get("nodeId"))
-        port_id = str(target.get("portId"))
-        arguments = [f"{node_names[node_id]}.{port_id}", repr(float(event.get("timeSeconds")))]
+        port_id = _port_attribute(str(target.get("portId")), what="timeline trigger")
+        arguments = [f"{node_names[node_id]}.{port_id}",
+                     repr(float(event.get("timeSeconds")))]
         if event.get("id"):
             arguments.append(f"id={event.get('id')!r}")
         lines.append(f"    graph.trigger({', '.join(arguments)})")
@@ -628,8 +716,31 @@ def _collect_allowed_attrs(project: Any) -> set:
     return allowed
 
 
+def _node_handle_names(tree: ast.AST) -> set:
+    """Names bound to ``graph.add(...)`` results, i.e. node handles.
+
+    A node's ports are reached as attributes (``gate.open``, ``pulse.evtIn``),
+    and a subgraph definition or a custom module chooses those port ids. They are
+    therefore not in the catalog whitelist, so the validator has to recognise the
+    handle the attribute is read from instead of whitelisting every port name.
+    """
+
+    names: set = set()
+    for statement in ast.walk(tree):
+        if not isinstance(statement, ast.Assign) or not isinstance(statement.value, ast.Call):
+            continue
+        func = statement.value.func
+        if not (isinstance(func, ast.Attribute) and func.attr in {"add", "node"}):
+            continue
+        for target in statement.targets:
+            if isinstance(target, ast.Name):
+                names.add(target.id)
+    return names
+
+
 def _validate_ast(tree: ast.AST) -> None:
     allowed_attrs = _collect_allowed_attrs(None)
+    node_handles = _node_handle_names(tree)
 
     class Validator(ast.NodeVisitor):
         def visit_Import(self, node: ast.Import) -> None:
@@ -657,7 +768,10 @@ def _validate_ast(tree: ast.AST) -> None:
         def visit_Attribute(self, node: ast.Attribute) -> None:
             if node.attr.startswith("_"):
                 raise InvalidSchema(f"code view does not allow attribute {node.attr!r}")
-            if node.attr not in allowed_attrs:
+            is_node_port = (isinstance(node.value, ast.Name)
+                            and node.value.id in node_handles
+                            and node.attr not in _FORBIDDEN_CALL_ATTRS)
+            if node.attr not in allowed_attrs and not is_node_port:
                 raise InvalidSchema(
                     f"code view authoring subset does not allow attribute {node.attr!r}")
             self.generic_visit(node)

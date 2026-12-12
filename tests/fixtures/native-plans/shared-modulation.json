@@ -1,0 +1,152 @@
+{
+  "schemaVersion": "anae-native-plan/1",
+  "graph": {
+    "schemaVersion": "0.2.0",
+    "graphId": "m25-native-shared-modulation",
+    "revision": 0,
+    "seed": 42,
+    "layers": [
+      {
+        "id": "main",
+        "name": "Main",
+        "locked": false
+      }
+    ],
+    "nodes": [
+      {
+        "id": "carrier-a",
+        "moduleId": "anae.sine",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 220
+        }
+      },
+      {
+        "id": "carrier-b",
+        "moduleId": "anae.sine",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "frequency": 330
+        }
+      },
+      {
+        "id": "mod",
+        "moduleId": "anae.lfo",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "rate": 0.9,
+          "depth": 0.8
+        }
+      },
+      {
+        "id": "level-a",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0.34
+        }
+      },
+      {
+        "id": "level-b",
+        "moduleId": "anae.gain",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "gain": 0.26
+        }
+      },
+      {
+        "id": "mix",
+        "moduleId": "anae.mixer",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "parameters": {
+          "inputs": 2
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "carrier-a-level-a",
+        "from": {
+          "nodeId": "carrier-a",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "level-a",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "carrier-b-level-b",
+        "from": {
+          "nodeId": "carrier-b",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "level-b",
+          "portId": "audioIn"
+        }
+      },
+      {
+        "id": "mod-level-a",
+        "from": {
+          "nodeId": "mod",
+          "portId": "controlOut"
+        },
+        "to": {
+          "nodeId": "level-a",
+          "portId": "modulationIn"
+        }
+      },
+      {
+        "id": "mod-level-b",
+        "from": {
+          "nodeId": "mod",
+          "portId": "controlOut"
+        },
+        "to": {
+          "nodeId": "level-b",
+          "portId": "modulationIn"
+        }
+      },
+      {
+        "id": "level-a-mix",
+        "from": {
+          "nodeId": "level-a",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mix",
+          "portId": "in1"
+        }
+      },
+      {
+        "id": "level-b-mix",
+        "from": {
+          "nodeId": "level-b",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mix",
+          "portId": "in2"
+        }
+      }
+    ],
+    "timeline": [],
+    "output": {
+      "nodeId": "mix",
+      "portId": "audioOut"
+    }
+  },
+  "sampleRate": 48000,
+  "blockFrames": 128,
+  "channels": 1,
+  "frames": 48000,
+  "seed": 42,
+  "assets": []
+}

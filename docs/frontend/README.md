@@ -49,7 +49,8 @@ C++ Native Engine（packages/native-engine）
 - 已知边界：并非所有节点都与旧 Web Audio 逐样本一致，部分模块有已记录的行为差异（例如
   delay 补偿、distortion/saturation 过采样、压缩器 look-ahead）；前端验收以“加载、编辑、
   渲染成功、WAV 可对照”为准，不承诺全部节点听感与旧实现完全相同。
-- 当前演示页只展示 3 个模块，仅作 API 接线参考；完整 24 节点目录与交互由前端完成。
+- 当前 Studio（`apps/anae-editor/src/studio/`）已经按 `/modules` 动态渲染 27 个模块 ID 的
+  完整目录，早期的 3 模块演示页只作为 `MigrationApp.vue` 保留在 `src/migration/` 里。
 
 ## 4. 前端与后端的职责边界
 
@@ -64,20 +65,26 @@ C++ Native Engine（packages/native-engine）
 ## 5. 本地启动
 
 ```powershell
-npm install
-npm.cmd run build:editor          # Vue 类型检查 + 构建 apps/anae-editor/dist
+npm ci
+npm.cmd run build                 # Vue 类型检查 + 构建 apps/anae-editor/dist（含 /python-sdk.html）
 npm.cmd test                      # Node 测试（含 Studio client 测试）
 
-# 后端（需要 Python 3.12 与 native DLL；没有 DLL 时编辑/保存可用，渲染报 INTERNAL）
-python -m pip install -r services/anae-api/requirements.txt
+# 后端：第一次先建虚拟环境并装服务依赖（Windows 路径；其他平台用 .venv/bin/python）
+python -m venv .venv
+.venv/Scripts/python -m pip install -r services/anae-api/requirements.txt
+
 $env:PYTHONPATH = "packages/anae-core/python"
 $env:ANAE_SESSIONS_DIR = "work/anae-studio-sessions"
 $env:ANAE_API_UI_DIR = "apps/anae-editor/dist"
-python -B -m uvicorn app:create_app --factory --app-dir services/anae-api --host 127.0.0.1 --port 5199
+.venv/Scripts/python -B -m uvicorn app:create_app --factory --app-dir services/anae-api --host 127.0.0.1 --port 5199
 ```
 
-打开 `http://127.0.0.1:5199/`。DLL 由后端构建（见 `packages/native-engine/README.md`）；
-前端日常可以请求后端提供已构建的服务。
+打开 `http://127.0.0.1:5199/`。没有原生 DLL 时编辑、保存和代码视图可用，渲染报错并提示
+构建命令（见 `packages/native-engine/README.md`）。
+
+只想改前端时可以只开 Vite：`npm.cmd run dev`。它把 `/api/anae` 代理到
+`http://127.0.0.1:5199`，所以后端照上面的命令启动即可；换端口用
+`$env:ANAE_DEV_API_ORIGIN`，或者打开页面时加 `?api=http://127.0.0.1:<端口>/api/anae/v1`。
 
 ## 6. 必须遵守的行为规则
 

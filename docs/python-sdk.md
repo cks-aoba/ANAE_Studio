@@ -31,46 +31,89 @@
 ### 安装
 
 包名是 `anae-sdk`，导入名是 `anae`；同时会安装底层 `anae_sdk`/`anae_core`。
-当前版本 **0.3.0**（Python 3.10+）。**尚未上传 PyPI**；现在可以构建 wheel 或从源码安装：
+当前版本 **0.3.0**（Python 3.10+）。**尚未上传 PyPI**，现在有四条安装路径。
 
-```powershell
-# 构建并安装 wheel（迁移工作树根目录）
-python -B scripts/build-python-sdk.py
-python -m pip install work/m2-5-sdk-facade/dist/anae_sdk-0.3.0-py3-none-any.whl
-```
-
-```bash
-# 或直接从源码安装
-python -m pip install packages/anae-core/python
-```
-
-PyPI 发布后再使用 `pip install anae-sdk`。
-
-仓库内开发时也可以直接用源码路径（在迁移工作树根目录）：
+直接在仓库里用源码路径（不写 site-packages，最适合边改边跑）：
 
 ```powershell
 $env:PYTHONPATH = "packages/anae-core/python"
 python -c "import anae; print(anae.__version__)"
 ```
 
+本地构建 wheel 并安装：
+
+```powershell
+python -B scripts/build-python-sdk.py
+# 产物：dist/python-sdk/anae_sdk-0.3.0-py3-none-any.whl
+python -m pip install --no-deps dist/python-sdk/anae_sdk-0.3.0-py3-none-any.whl
+```
+
+装到独立目录做隔离验证，或用 `--target` 避免污染当前环境：
+
+```powershell
+python -m pip install --no-index --no-deps --target work/sdk-installed dist/python-sdk/anae_sdk-0.3.0-py3-none-any.whl
+$env:PYTHONPATH = (Resolve-Path work/sdk-installed).Path
+```
+
+不打包，直接从包目录安装：
+
+```bash
+python -m pip install packages/anae-core/python
+```
+
+PyPI 发布后再使用 `pip install anae-sdk`。
+
 ### 原生引擎
 
-`pip` 包不包含平台相关的原生 DLL。渲染需要 `anae-native.dll`：
+wheel 里只有纯 Python 代码，不含平台相关的原生 DLL。需要渲染、导出 WAV 或分析音频时，
+先构建 `anae-native.dll`：
 
 ```powershell
 powershell -File packages/native-engine/build.ps1
+# 产物：work/m2-5-native-engine/build/anae-native.dll
 ```
 
-如果库在别的路径，设置环境变量 `ANAE_NATIVE_LIBRARY` 指向 `anae-native.dll`（或给
-`anae.Project(library_path=...)` 传路径）。只用 Python 做编辑、保存、代码视图时不需要
-DLL；一调用 `render()`/`export()` 才会懒加载并给出构建提示。
+SDK 默认就从这个路径查找；库在别处时设置环境变量 `ANAE_NATIVE_LIBRARY`，或者给
+`anae.Project(library_path=...)` 传路径：
+
+```python
+import os
+os.environ["ANAE_NATIVE_LIBRARY"] = r"D:\builds\anae-native.dll"
+```
+
+建图、改参数、保存/打开工程、代码视图（`to_code`/`from_code`）和 HTTP 编辑接口都只用
+Python，不需要 DLL。调用 `render()`/`export()`/`analyze()` 时 SDK 才懒加载原生库；
+找不到会报错并提示构建命令与环境变量，不会静默返回静音。
+
+Windows x64 是唯一完整验证过的平台（原生 DLL 由 Zig + miniaudio 构建，WASAPI 输出已实测）。
+Linux/macOS 需要自行构建原生库，当前构建脚本只覆盖 Windows；纯 Python 的编辑、保存和
+代码视图在三个平台都能用。
+
+### 版本对照
+
+产品、SDK、公共 Schema、生产模块、子图定义、工程格式和 HTTP API 各自独立升版，
+看到 `0.2.0` 不一定代表过期：
+
+| 对象 | 当前版本 | 说明 |
+| --- | --- | --- |
+| ANAE Studio 产品 | `0.3.0` | 前端、FastAPI 与 Python SDK 一起发行的产品版本 |
+| ANAE Python SDK（`anae-sdk`） | `0.3.0` | `anae`/`anae_sdk`/`anae_core` 三个包，wheel 名为 `anae_sdk-0.3.0-py3-none-any.whl` |
+| SoundGraph Schema | `0.2.0` | 公共执行图契约；图的形状不变就不升 |
+| 生产模块目录 | 28 个定义 / 27 个模块 ID | `sample.player` 同时有 `0.1.0` 与 `0.2.0` |
+| 子图定义 `schemaVersion` | `0.3.0` | 0.3.0 表示子图内部可以带采样槽；`0.2.0` 定义仍可读 |
+| 工程文件格式 | `v4` | `.anae` 工程封装，旧文件保持可读 |
+| HTTP API | `v1` | 路径前缀 `/api/anae/v1` |
+
+`python -B scripts/check-version-consistency.py` 会把上表与 `VERSION`、`package.json`、
+`pyproject.toml`、`anae.__version__`、`anae_sdk.__version__` 及 Schema、子图、工程格式、
+API 的常量逐项比对，任何一处漂移都会让检查失败。
 
 ### 验证安装
 
 ```python
 import anae
-print(anae.__version__)                      # 0.3.0
-print(len(anae.default_catalog()))            # 28
+print(anae.__version__)                       # 0.3.0
+print(len(anae.default_catalog().definitions)) # 28
 project = anae.Project()
 with project.edit() as graph:
     graph.output(graph.add("sine"))

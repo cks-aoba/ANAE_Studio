@@ -118,6 +118,19 @@ MODULE_CATALOG_PATH = REPO_ROOT / "tests" / "python-core" / "module-catalog.json
 MODULE_CATALOG = json.loads(MODULE_CATALOG_PATH.read_text(encoding="utf-8"))
 CORE_FIXTURES = json.loads(
     (REPO_ROOT / "tests" / "python-core" / "fixtures.json").read_text(encoding="utf-8"))
+PYPROJECT_PATH = CORE_PYTHON / "pyproject.toml"
+
+
+def distribution_version() -> str:
+    """The ``anae-sdk`` distribution version from ``pyproject.toml``."""
+
+    import re
+
+    match = re.search(r'^version\s*=\s*"([^"]+)"',
+                      PYPROJECT_PATH.read_text(encoding="utf-8-sig"), re.MULTILINE)
+    if match is None:
+        raise AssertionError("packages/anae-core/python/pyproject.toml has no version")
+    return match.group(1)
 
 V4_PILOT_PATH = REPO_ROOT / "tests" / "fixtures" / "handoff" / "v4-pilot.soundgraph.json"
 V4_REFERENCE_PATH = REPO_ROOT / "tests" / "fixtures" / "handoff" / "v4-reference.wav"
@@ -366,6 +379,36 @@ GATE_WINDOWS = ((0.0, 0.04), (0.06, 0.29), (0.32, 0.50))
 # ---------------------------------------------------------------------------
 # WAV / PCM helpers
 # ---------------------------------------------------------------------------
+
+
+def write_test_wav(path: os.PathLike | str, *, seconds: float = 0.1,
+                   frequency: float = 440.0, sample_rate: int = 48000,
+                   channels: int = 1, amplitude: float = 0.25) -> Path:
+    """Write a deterministic PCM16 WAV fixture, no repository state involved.
+
+    Sample-import tests used to read ``examples/python-sdk/out/quick-start.wav``,
+    which only exists after somebody runs the example; a generated fixture makes
+    the test independent of earlier runs. The generator is a plain sine with an
+    integer frame count, so the bytes are identical on every platform.
+    """
+
+    import math
+
+    target = Path(path)
+    frames = int(round(seconds * sample_rate))
+    peak = int(amplitude * 32767)
+    samples = array("h")
+    for index in range(frames):
+        value = int(peak * math.sin(2.0 * math.pi * frequency * index / sample_rate))
+        for _ in range(channels):
+            samples.append(value)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(target), "wb") as sink:
+        sink.setnchannels(channels)
+        sink.setsampwidth(2)
+        sink.setframerate(sample_rate)
+        sink.writeframes(samples.tobytes())
+    return target
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -627,4 +670,5 @@ __all__ = [
     "wav_header",
     "wav_metrics",
     "window_rms",
+    "write_test_wav",
 ]

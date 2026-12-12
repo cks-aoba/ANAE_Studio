@@ -153,12 +153,10 @@ class PlanFileTests(unittest.TestCase):
                              result["value"])
 
     def test_the_accepted_plan_fixtures_validate(self):
-        fixtures = Path(__file__).resolve().parents[2] / "work" / "m2-5-native-engine" / "plans"
-        if not fixtures.exists():
-            self.skipTest("native plan fixtures are not present")
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "native-plans"
         plans = sorted(fixtures.glob("*.json"))
-        plans = [path for path in plans if path.name != "manifest.json"]
-        self.assertTrue(plans, "expected at least one accepted plan fixture")
+        self.assertEqual([path.stem for path in plans],
+                         ["events", "minimal", "sample-two-instances", "shared-modulation"])
         for path in plans:
             plan = json.loads(path.read_text(encoding="utf-8"))
             result = native_plan.validate_native_plan(plan, support.module_catalog())

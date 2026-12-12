@@ -6,8 +6,9 @@ import type { SubgraphDefinition } from '../../packages/soundgraph/src/index.ts'
 import { baseNodeDefinitions } from '../../apps/anae-editor/src/engine.ts';
 import {
   cycleBlocker, definitionDeleteBlocker, definitionSampleSlots, definitionToGraph, dependenciesOf, documentForSave,
-  graphToDefinition, importDefinitionValue, missingDefinitionSampleAssets, nextDefinitionVersion, openV4ProjectText,
-  serializeProjectForSave, wrapSelectionForEditor,
+  graphToDefinition, importDefinitionValue, latestDefinitionVersion, missingDefinitionSampleAssets,
+  nextDefinitionVersion, openV4ProjectText, saveEditedDefinition, serializeProjectForSave,
+  wrapSelectionForEditor,
 } from '../../apps/anae-editor/src/subgraph-adapter.ts';
 import type { SampleAsset } from '../../apps/anae-editor/src/samples.ts';
 
@@ -76,6 +77,43 @@ test('nextDefinitionVersion bumps the patch part and never drops the prefix', ()
   assert.equal(nextDefinitionVersion('0.1.0'), '0.1.1');
   assert.equal(nextDefinitionVersion('2.3.9'), '2.3.10');
   assert.equal(nextDefinitionVersion('draft'), 'draft.1');
+});
+
+test('latestDefinitionVersion finds the catalog maximum so a save never reuses a version', () => {
+  const definition = modernDefinition();
+  const clone = (version: string): SubgraphDefinition => ({ ...definition, version });
+  assert.equal(latestDefinitionVersion([clone('0.1.0')], definition.id), '0.1.0');
+  assert.equal(latestDefinitionVersion(
+    [clone('0.1.0'), clone('0.1.3'), clone('0.1.1')], definition.id), '0.1.3');
+  assert.equal(latestDefinitionVersion(
+    [clone('0.1.9'), clone('0.2.0')], definition.id), '0.2.0');
+  assert.equal(latestDefinitionVersion([definition], 'anae.subgraph.other'), null);
+});
+
+test('saveEditedDefinition bumps from the newest version when an older row is edited', () => {
+  const definition = modernDefinition();
+  const older = { ...definition, version: '0.1.0' } as SubgraphDefinition;
+  const newer = { ...definition, version: '0.1.1' } as SubgraphDefinition;
+  const hostGraph: SoundGraph = {
+    ...sineGraph(),
+    nodes: [
+      ...sineGraph().nodes,
+      { id: 'call', moduleId: definition.id, moduleVersion: '0.1.0', layerId: 'main', parameters: {} },
+    ],
+    output: { nodeId: 'call', portId: 'audioOut' },
+  };
+  const saved = saveEditedDefinition({
+    base: older,
+    internalGraph: definitionToGraph(older),
+    sampleSlots: {},
+    mainGraph: hostGraph,
+    catalog: [older, newer],
+    modules,
+  });
+  assert.equal(saved.ok, true, saved.ok ? '' : saved.error.message);
+  if (!saved.ok) return;
+  assert.equal(saved.value.nextDefinition.version, '0.1.2');
+  assert.equal(saved.value.edited.version, '0.1.0');
 });
 
 test('importDefinitionValue accepts a reviewed 0.1.0 definition and its located failures', () => {

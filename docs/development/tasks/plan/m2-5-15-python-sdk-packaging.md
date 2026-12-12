@@ -82,3 +82,29 @@ node --experimental-strip-types --test tests/anae-editor/migration-client.test.t
   1.0 等公共契约稳定后再考虑。
 
 **证据**：wheel 在 `work/m2-5-sdk-facade/dist/`，安装 smoke 输出可复跑；`scripts/build-python-sdk.py`。
+
+## 返修记录 · 2026-12-12（M2.5-15a / 15b）
+
+**状态**：Programmer 自测通过，待 Tech Leader 复验。详情见
+[返修报告](../../m2-5-integration-repair-report.md)。
+
+- 文档页版本改用构建期注入：`vite.anae-editor.config.ts` 读 `VERSION` 并定义
+  `__ANAE_VERSION__`，新增 `apps/anae-editor/src/docs/sdkVersion.ts` 作为共享来源；
+  `PythonSdkDocsApp.vue` 的徽标与首屏徽章改用它。构建后的 `/python-sdk.html` 实测显示
+  `v0.3.0` 与 `anae 0.3.0`。
+- `pythonSdkContent.ts` 重写安装章节（源码路径、本地 wheel 构建、`--target` 隔离安装、
+  源码目录 pip 安装、原生 DLL、无 DLL 可用范围、平台限制），并新增“版本对照”表区分产品、
+  SDK、Schema、生产模块、子图定义、工程格式与 HTTP API；安装问答里“wheel 待开发”的说法删除。
+- 版本漂移修复：`anae_sdk.__version__` 从 `0.1.0` 对齐到 `0.3.0`；新增
+  `scripts/check-version-consistency.py` 与 `tests/python-sdk/test_version_consistency.py`，
+  覆盖 `VERSION`、`package.json`、`pyproject.toml`、`anae.__version__`、`anae_sdk.__version__`、
+  Schema 文件名与 `$defs.SchemaVersion.const`、子图 `schemaVersion`、工程格式、HTTP API、前端
+  共享版本模块、CHANGELOG 与文档表格。
+- `scripts/build-python-sdk.py` 默认输出改到 `dist/python-sdk`，并改在临时副本里构建，源码树
+  不再残留 `egg-info`/`build`。
+- 采样测试改用 `support.write_test_wav` 生成的临时 WAV，不再依赖示例产物；`save_code` 写临时目录。
+- CI 新增 `.github/workflows/regression.yml`（Node、契约、Core、SDK、API、wheel 构建与隔离安装、
+  版本检查，另设需要原生 DLL 的手动 Windows 任务）；`contract-checks.yml` 的 jsonschema 对齐
+  到 4.26.0。
+- 读数：SDK 155/155、API 63/63、Core 301/301、契约 11/11、Node 726/726；wheel 独立安装后四组
+  命名往返与组合工程往返通过，WAV 逐字节相同。

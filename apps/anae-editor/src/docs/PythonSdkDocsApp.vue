@@ -13,6 +13,7 @@ import {
   type ModuleReferenceRow,
 } from "./pythonSdkContent.ts";
 import { buildDocOutline, filterModuleReference, searchSdkDocs } from "./searchDocs.ts";
+import { RELEASE_VERSION } from "./sdkVersion.ts";
 
 type DocTheme = "light" | "dark";
 
@@ -254,7 +255,7 @@ function scrollToTop(): void {
         </a>
         <span class="docs-brand-sep" aria-hidden="true"></span>
         <span class="docs-brand-sub">Python SDK</span>
-        <code class="docs-version-pill">v0.2.0</code>
+        <code class="docs-version-pill">v{{ RELEASE_VERSION }}</code>
       </div>
 
       <!-- Center Search Box with Instant Floating Results -->
@@ -351,7 +352,7 @@ function scrollToTop(): void {
           <!-- Hero Intro -->
           <header class="docs-hero">
             <div class="hero-badges">
-              <span class="hero-badge primary">anae 0.2.0</span>
+              <span class="hero-badge primary">anae {{ RELEASE_VERSION }}</span>
               <span class="hero-badge">M2.5-13 · 2026-12-10</span>
               <span class="hero-badge">28 生产模块</span>
             </div>

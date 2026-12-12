@@ -283,6 +283,8 @@ export const zhCN = {
   "monitor.empty": "点「分析当前工程」或「试听」，这里会显示波形与频谱。",
   "monitor.loading": "正在渲染分析…",
   "monitor.peak": "峰值",
+  "monitor.left": "左峰值",
+  "monitor.right": "右峰值",
   "monitor.rms": "RMS",
   "monitor.frames": "帧数",
   "monitor.waveform": "波形",
