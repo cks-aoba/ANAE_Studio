@@ -7,8 +7,9 @@ export const COLUMN_GAP = 84;
 export const ROW_GAP = 36;
 export const CANVAS_MARGIN = 48;
 export const NODE_MIN_HEIGHT = 118;
-export const PARAM_ROW_HEIGHT = 40;
-export const AUTO_ROW_STRIDE = 206;
+export const VISUALIZER_HEIGHT = 100;
+export const PARAM_ROW_HEIGHT = 46;
+export const AUTO_ROW_STRIDE = 286;
 
 export function portTop(index: number): number {
   return PORT_TOP + index * PORT_GAP;
@@ -18,11 +19,17 @@ export function portCenter(index: number): number {
   return portTop(index) + 6;
 }
 
-export function estimateNodeHeight(inputCount: number, outputCount: number, paramCount: number): number {
+export function estimateNodeHeight(
+  inputCount: number,
+  outputCount: number,
+  paramCount: number,
+  hasVisualizer = false,
+): number {
   const portRows = Math.max(inputCount, outputCount, 1);
   const portsEnd = PORT_TOP + portRows * PORT_GAP + 6;
+  const vizBlock = hasVisualizer ? VISUALIZER_HEIGHT : 0;
   const paramsBlock = paramCount > 0 ? paramCount * PARAM_ROW_HEIGHT + 12 : 10;
-  return Math.max(NODE_MIN_HEIGHT, portsEnd + paramsBlock);
+  return Math.max(NODE_MIN_HEIGHT, portsEnd + vizBlock + paramsBlock);
 }
 
 export function computeAutoLayout(current: SoundGraph | null): Record<string, CanvasPoint> {

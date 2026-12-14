@@ -66,6 +66,8 @@ class RouteAndDiagnosticsApiTest(unittest.TestCase):
         self.assertEqual(body["value"]["context"], "")
         request = self.fake.last_request()
         self.assertEqual(request["method"], "POST")
+        self.assertNotIn("max_tokens", request["body"])
+        self.assertNotIn("temperature", request["body"])
         system = request["body"]["messages"][0]
         self.assertEqual(system["role"], "system")
         self.assertIn("不要依赖关键词", system["content"])

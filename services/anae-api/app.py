@@ -1224,8 +1224,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "durationMs": int((time.monotonic() - prompt_started) * 1000)})
             model_started = time.monotonic()
             generated = agent.generate_once(
-                messages, profile_id=ctx.get("profile_id"), max_tokens=3_200,
-                temperature=0.2, cancel_event=cancel_event,
+                messages, profile_id=ctx.get("profile_id"),
+                cancel_event=cancel_event,
                 provider_ref=ctx.get("provider_ref") or {})
             calls += 1
             usage = generated.get("usage") or {}
@@ -1385,7 +1385,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "durationMs": int((time.monotonic() - prompt_started) * 1000)})
             model_started = time.monotonic()
             generated = agent.generate_once(
-                messages, profile_id=profile_id, max_tokens=2_400, temperature=0.2,
+                messages, profile_id=profile_id,
                 cancel_event=cancel_event,
                 provider_ref=body.get("_providerRef") or {})
             model_calls += 1
@@ -1832,7 +1832,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return programming_failure(error)
         started = time.monotonic()
         try:
-            generated = agent.generate_once(messages, max_tokens=220, temperature=0)
+            generated = agent.generate_once(messages)
         except Exception as error:  # noqa: BLE001 - AgentError carries the public code
             failure = getattr(error, "to_dict", None)
             if callable(failure):
@@ -2068,8 +2068,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             sync_plan = sync_plan_stage["plan"]
         started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         try:
-            generated = agent.generate_once(
-                messages, profile_id=profile_id, max_tokens=2_400, temperature=0.2)
+            generated = agent.generate_once(messages, profile_id=profile_id)
         except Exception as error:  # noqa: BLE001 - AgentError carries the public code
             failure = getattr(error, "to_dict", None)
             if callable(failure):

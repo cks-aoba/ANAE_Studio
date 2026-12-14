@@ -333,6 +333,22 @@ class ProviderProtocolTest(unittest.TestCase):
         for key in ("enable_thinking", "thinking", "reasoning", "modalities"):
             self.assertNotIn(key, body)
 
+    def test_connection_probe_omits_max_tokens_and_temperature_for_reasoning_models(self) -> None:
+        self.server.scenario = "thinking_length_cutoff"
+        result = self.server.provider(model="gemini-reasoning").test_connection()
+        self.assertTrue(result.ok, result.message)
+        body = self.server.last_request()["body"]
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("temperature", body)
+
+    def test_length_cutoff_without_visible_content_reports_clear_reason(self) -> None:
+        self.server.scenario = "thinking_length_cutoff"
+        with self.assertRaises(AgentError) as caught:
+            self.server.provider().generate(self._request(max_tokens=8))
+        self.assertEqual(caught.exception.code, "INVALID_RESPONSE")
+        self.assertIn("finish_reason=length", caught.exception.message)
+        self.assertEqual(caught.exception.detail, "finish_reason=length;empty_content")
+
 
 class UrlScopeTest(unittest.TestCase):
     def test_normalizes_trailing_slash_and_v1(self) -> None:

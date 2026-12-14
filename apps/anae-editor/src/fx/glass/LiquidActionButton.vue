@@ -213,6 +213,28 @@ function onClick(event: MouseEvent): void {
   box-shadow: var(--anae-glass-rim-top), 0 6px 20px rgba(50, 145, 255, 0.2);
 }
 
+/* Teenage Engineering K.O. II tactile vermilion COMMIT/RECORD keycap */
+:global([data-theme="synth"]) .liquid-action-btn {
+  border-color: rgba(154, 41, 12, 0.45);
+  background:
+    radial-gradient(circle at var(--mx) var(--my), rgba(255, 210, 185, 0.28), transparent 64%),
+    linear-gradient(180deg, #f2572b 0%, #db3f16 100%);
+  color: #fffaf5;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 210, 185, 0.42),
+    inset 0 -1px 0 rgba(120, 26, 6, 0.35),
+    0 2px 0 rgba(26, 29, 33, 0.2),
+    0 6px 14px rgba(219, 63, 22, 0.28);
+}
+
+:global([data-theme="synth"]) .liquid-action-btn:hover:not(:disabled) {
+  border-color: rgba(130, 32, 8, 0.6);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 220, 200, 0.52),
+    0 2px 0 rgba(26, 29, 33, 0.24),
+    0 8px 18px rgba(232, 72, 29, 0.36);
+}
+
 .liquid-action-btn:active:not(:disabled) {
   transform: scale(0.97);
 }

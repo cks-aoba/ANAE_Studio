@@ -345,19 +345,23 @@ function onKeyDown(event: KeyboardEvent): void {
   color: var(--anae-text-secondary);
 }
 
-:global([data-theme="light"]) .tok-keyword {
+:global([data-theme="light"]) .tok-keyword,
+:global([data-theme="synth"]) .tok-keyword {
   color: #7c3aed;
 }
 
-:global([data-theme="light"]) .tok-string {
+:global([data-theme="light"]) .tok-string,
+:global([data-theme="synth"]) .tok-string {
   color: #059669;
 }
 
-:global([data-theme="light"]) .tok-number {
+:global([data-theme="light"]) .tok-number,
+:global([data-theme="synth"]) .tok-number {
   color: #b45309;
 }
 
-:global([data-theme="light"]) .tok-call {
+:global([data-theme="light"]) .tok-call,
+:global([data-theme="synth"]) .tok-call {
   color: #0284c7;
 }
 </style>

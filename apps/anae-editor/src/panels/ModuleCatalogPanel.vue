@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
 import type { ModuleDefinition } from "../../../../packages/anae-api-client/src/index.ts";
+import ModuleIcon from "../components/ModuleIcon.vue";
 import type { MessageKey } from "../i18n/index.ts";
 import {
   categorizeModules,
@@ -133,7 +134,9 @@ function onModuleDragStart(moduleId: string, event: DragEvent): void {
           >
             <span class="signal-dot" :class="`kind-${item.signalKind}`" aria-hidden="true"></span>
             <span class="module-name">{{ item.label }}</span>
-            <span class="module-add-plus" aria-hidden="true">+</span>
+            <span class="module-icon-badge" :class="`kind-${item.signalKind}`" aria-hidden="true">
+              <ModuleIcon :module-id="item.id" />
+            </span>
           </button>
         </div>
       </section>
@@ -286,9 +289,9 @@ function onModuleDragStart(moduleId: string, event: DragEvent): void {
 .module-item {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   width: 100%;
-  padding: 7px 10px;
+  padding: 5.5px 9px;
   border: 1px solid var(--anae-border-subtle);
   border-radius: var(--anae-radius-sm);
   background: var(--anae-bg-control);
@@ -336,16 +339,44 @@ function onModuleDragStart(moduleId: string, event: DragEvent): void {
   white-space: nowrap;
 }
 
-.module-add-plus {
-  font-size: 13px;
-  line-height: 1;
-  color: var(--anae-text-muted);
-  opacity: 0;
-  transition: opacity 0.14s ease;
+.module-icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 5px;
+  border-radius: 6px;
+  border: 1px solid var(--anae-viz-border, var(--anae-border-subtle));
+  background: var(--anae-viz-bg);
+  color: var(--anae-viz-audio, var(--anae-signal-audio));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), inset 0 -1px 4px rgba(0, 0, 0, 0.14);
+  flex-shrink: 0;
+  transition: color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.14s ease;
 }
 
-.module-item:hover:not(:disabled) .module-add-plus {
-  opacity: 1;
-  color: var(--anae-accent-primary);
+.module-icon-badge.kind-audio {
+  color: var(--anae-viz-audio, var(--anae-signal-audio));
+}
+
+.module-icon-badge.kind-control {
+  color: var(--anae-viz-control, var(--anae-signal-control));
+}
+
+.module-icon-badge.kind-event {
+  color: var(--anae-viz-event, var(--anae-signal-event));
+}
+
+.module-item:hover:not(:disabled) .module-icon-badge.kind-audio {
+  border-color: color-mix(in srgb, var(--anae-viz-audio, var(--anae-signal-audio)) 55%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--anae-viz-audio, var(--anae-signal-audio)) 24%, transparent);
+}
+
+.module-item:hover:not(:disabled) .module-icon-badge.kind-control {
+  border-color: color-mix(in srgb, var(--anae-viz-control, var(--anae-signal-control)) 55%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--anae-viz-control, var(--anae-signal-control)) 24%, transparent);
+}
+
+.module-item:hover:not(:disabled) .module-icon-badge.kind-event {
+  border-color: color-mix(in srgb, var(--anae-viz-event, var(--anae-signal-event)) 55%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--anae-viz-event, var(--anae-signal-event)) 24%, transparent);
 }
 </style>

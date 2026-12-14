@@ -51,6 +51,8 @@ import {
   portCenter,
   portTop,
 } from "./layout.ts";
+import NodeVisualizer from "./NodeVisualizer.vue";
+import { visualizerKindForModule } from "./nodeVisualizerMath.ts";
 import ScriptStage from "./ScriptStage.vue";
 
 export type CanvasViewMode = "draw" | "script";
@@ -92,6 +94,7 @@ const emit = defineEmits<{
   (e: "clear-selection"): void;
   (e: "update-positions", updates: Readonly<Record<string, CanvasPoint>>): void;
   (e: "commit-parameter", nodeId: string, parameterId: string, value: number): void;
+  (e: "commit-parameters", nodeId: string, params: Readonly<Record<string, number>>): void;
   (e: "delete-nodes", nodeIds: readonly string[]): void;
   (e: "select-connection", connectionId: string): void;
   (e: "delete-connection", connectionId: string): void;
@@ -260,7 +263,7 @@ function onOutputPortPointerDown(e: PointerEvent): void {
     kind: "audio",
     origin,
   };
-  const world = screenToWorld({ x: e.clientX, y: e.clientY }, viewportOrigin(), view.value);
+  const world = clientToWorld(e.clientX, e.clientY);
   wirePreview.value = { origin, pointer: world, kind: "audio" };
   const vp = viewportRef.value;
   if (vp !== null) vp.setPointerCapture(e.pointerId);
@@ -360,9 +363,10 @@ const resolvedPositions = computed<Record<string, CanvasPoint>>(() => {
     const heights = new Map<string, number>();
     for (const node of current.nodes) {
       const def = props.moduleDefinitionFor(node);
+      const hasViz = visualizerKindForModule(node.moduleId) !== null;
       heights.set(
         node.id,
-        estimateNodeHeight(def?.inputs.length ?? 0, def?.outputs.length ?? 0, def?.parameters.length ?? 0),
+        estimateNodeHeight(def?.inputs.length ?? 0, def?.outputs.length ?? 0, def?.parameters.length ?? 0, hasViz),
       );
     }
     const ordered = [...current.nodes].sort((a, b) => {
@@ -488,7 +492,8 @@ const nodeViews = computed<readonly NodeView[]>(() => {
         step: stepForParam(def),
       };
     });
-    const height = estimateNodeHeight(inputs.length, outputs.length, params.length);
+    const hasViz = visualizerKindForModule(node.moduleId) !== null;
+    const height = estimateNodeHeight(inputs.length, outputs.length, params.length, hasViz);
     const locked = node.locked === true || localLockedSet.value.has(node.id);
     return {
       id: node.id,
@@ -591,10 +596,14 @@ function onWireContextMenu(wire: WireView, event: MouseEvent): void {
   event.stopPropagation();
   emit("select-connection", wire.id);
   const stage = bodyShellRef.value?.getBoundingClientRect();
+  const stageScale =
+    bodyShellRef.value && stage && bodyShellRef.value.clientWidth > 0
+      ? stage.width / bodyShellRef.value.clientWidth
+      : 1;
   wireMenu.value = {
     connectionId: wire.id,
-    x: Math.round(event.clientX - (stage?.left ?? 0)),
-    y: Math.round(event.clientY - (stage?.top ?? 0)),
+    x: Math.round((event.clientX - (stage?.left ?? 0)) / stageScale),
+    y: Math.round((event.clientY - (stage?.top ?? 0)) / stageScale),
   };
 }
 
@@ -625,9 +634,28 @@ const worldTransformStyle = computed(() => ({
   transform: `translate(${view.value.pan.x}px, ${view.value.pan.y}px) scale(${view.value.zoom})`,
 }));
 
-function viewportOrigin(): { left: number; top: number } {
-  const rect = viewportRef.value?.getBoundingClientRect();
-  return rect ? { left: rect.left, top: rect.top } : { left: 0, top: 0 };
+function viewportScale(): number {
+  const vp = viewportRef.value;
+  if (vp === null || vp.clientWidth <= 0) return 1;
+  const rect = vp.getBoundingClientRect();
+  if (rect.width <= 0) return 1;
+  const ratio = rect.width / vp.clientWidth;
+  return Number.isFinite(ratio) && ratio > 0.1 ? ratio : 1;
+}
+
+function clientToViewportLocal(clientX: number, clientY: number): Point {
+  const vp = viewportRef.value;
+  if (vp === null) return { x: clientX, y: clientY };
+  const rect = vp.getBoundingClientRect();
+  const scale = viewportScale();
+  return {
+    x: (clientX - rect.left) / scale,
+    y: (clientY - rect.top) / scale,
+  };
+}
+
+function clientToWorld(clientX: number, clientY: number): Point {
+  return screenToWorld(clientToViewportLocal(clientX, clientY), { left: 0, top: 0 }, view.value);
 }
 
 function fitToGraph(): void {
@@ -638,8 +666,9 @@ function fitToGraph(): void {
     view.value = { pan: { x: 48, y: 36 }, zoom: 1 };
     return;
   }
-  const rect = vp.getBoundingClientRect();
-  if (rect.width <= 40 || rect.height <= 40) return;
+  const viewW = vp.clientWidth || vp.getBoundingClientRect().width;
+  const viewH = vp.clientHeight || vp.getBoundingClientRect().height;
+  if (viewW <= 40 || viewH <= 40) return;
 
   let minX = Infinity;
   let minY = Infinity;
@@ -664,8 +693,8 @@ function fitToGraph(): void {
   const padX = 52;
   const padTop = 44;
   const padBottom = 104; // leave clean breathing room above bottom Agent capsule
-  const availW = Math.max(120, rect.width - padX * 2);
-  const availH = Math.max(120, rect.height - padTop - padBottom);
+  const availW = Math.max(120, viewW - padX * 2);
+  const availH = Math.max(120, viewH - padTop - padBottom);
   const fitZoom = clampZoom(Math.min(1, availW / contentW, availH / contentH));
   const panX = padX + (availW - contentW * fitZoom) / 2 - minX * fitZoom;
   const panY = padTop + (availH - contentH * fitZoom) / 2 - minY * fitZoom;
@@ -679,18 +708,18 @@ function resetZoom(): void {
     view.value = { pan: { x: 48, y: 36 }, zoom: 1 };
     return;
   }
-  const rect = vp.getBoundingClientRect();
-  const center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-  view.value = zoomAt(view.value, center, { left: rect.left, top: rect.top }, 1);
+  const viewW = vp.clientWidth || vp.getBoundingClientRect().width;
+  const viewH = vp.clientHeight || vp.getBoundingClientRect().height;
+  view.value = zoomAt(view.value, { x: viewW / 2, y: viewH / 2 }, { left: 0, top: 0 }, 1);
 }
 
 function stepZoom(factor: number): void {
   viewTouched.value = true;
   const vp = viewportRef.value;
   if (vp === null) return;
-  const rect = vp.getBoundingClientRect();
-  const center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-  view.value = zoomAt(view.value, center, { left: rect.left, top: rect.top }, view.value.zoom * factor);
+  const viewW = vp.clientWidth || vp.getBoundingClientRect().width;
+  const viewH = vp.clientHeight || vp.getBoundingClientRect().height;
+  view.value = zoomAt(view.value, { x: viewW / 2, y: viewH / 2 }, { left: 0, top: 0 }, view.value.zoom * factor);
 }
 
 // Auto-fit cleanly whenever switching to a different graph (opening plain / combined / new project)
@@ -734,10 +763,10 @@ function onViewportWheel(e: WheelEvent): void {
   if (props.canvasMode !== "draw") return;
   e.preventDefault();
   viewTouched.value = true;
-  const origin = viewportOrigin();
+  const localPoint = clientToViewportLocal(e.clientX, e.clientY);
   const scaleFactor = Math.exp(-e.deltaY * 0.00115);
   const nextZoom = clampZoom(view.value.zoom * scaleFactor);
-  view.value = zoomAt(view.value, { x: e.clientX, y: e.clientY }, origin, nextZoom);
+  view.value = zoomAt(view.value, localPoint, { left: 0, top: 0 }, nextZoom);
 }
 
 function onViewportPointerDown(e: PointerEvent): void {
@@ -762,7 +791,7 @@ function onViewportPointerDown(e: PointerEvent): void {
 
   // Left-drag on empty canvas background -> Marquee box selection
   if (e.button === 0) {
-    const startWorld = screenToWorld({ x: e.clientX, y: e.clientY }, viewportOrigin(), view.value);
+    const startWorld = clientToWorld(e.clientX, e.clientY);
     vp.setPointerCapture(e.pointerId);
     marqueeState = {
       pointerId: e.pointerId,
@@ -806,7 +835,7 @@ function onPortPointerDown(
   };
   wirePreview.value = {
     origin,
-    pointer: screenToWorld({ x: e.clientX, y: e.clientY }, viewportOrigin(), view.value),
+    pointer: clientToWorld(e.clientX, e.clientY),
     kind: port.kind,
   };
   if (vp !== null) {
@@ -863,8 +892,8 @@ function cancelPortDrag(): void {
 }
 
 function onViewportPointerMove(e: PointerEvent): void {
-  const origin = viewportOrigin();
-  const pointerWorld = screenToWorld({ x: e.clientX, y: e.clientY }, origin, view.value);
+  const scale = viewportScale();
+  const pointerWorld = clientToWorld(e.clientX, e.clientY);
   lastPointerWorld.value = pointerWorld;
 
   if (portDragState !== null && e.pointerId === portDragState.pointerId) {
@@ -877,16 +906,18 @@ function onViewportPointerMove(e: PointerEvent): void {
   }
 
   if (panState !== null && e.pointerId === panState.pointerId) {
+    const scaledStart = { x: panState.startClient.x / scale, y: panState.startClient.y / scale };
+    const scaledNow = { x: e.clientX / scale, y: e.clientY / scale };
     view.value = {
       ...view.value,
-      pan: panAt(panState.originPan, panState.startClient, { x: e.clientX, y: e.clientY }),
+      pan: panAt(panState.originPan, scaledStart, scaledNow),
     };
     return;
   }
 
   if (outputDragState !== null && e.pointerId === outputDragState.pointerId) {
-    const dx = (e.clientX - outputDragState.startClient.x) / view.value.zoom;
-    const dy = (e.clientY - outputDragState.startClient.y) / view.value.zoom;
+    const dx = (e.clientX - outputDragState.startClient.x) / (view.value.zoom * scale);
+    const dy = (e.clientY - outputDragState.startClient.y) / (view.value.zoom * scale);
     emit("update-positions", {
       [OUTPUT_NODE_ID]: {
         x: Math.round(outputDragState.startPosition.x + dx),
@@ -897,8 +928,8 @@ function onViewportPointerMove(e: PointerEvent): void {
   }
 
   if (nodeDragState !== null && e.pointerId === nodeDragState.pointerId) {
-    const dx = (e.clientX - nodeDragState.startClient.x) / view.value.zoom;
-    const dy = (e.clientY - nodeDragState.startClient.y) / view.value.zoom;
+    const dx = (e.clientX - nodeDragState.startClient.x) / (view.value.zoom * scale);
+    const dy = (e.clientY - nodeDragState.startClient.y) / (view.value.zoom * scale);
     if (!nodeDragState.moved && Math.hypot(e.clientX - nodeDragState.startClient.x, e.clientY - nodeDragState.startClient.y) > 3) {
       nodeDragState.moved = true;
       if (!userHasDragged.value) {
@@ -929,7 +960,7 @@ function onViewportPointerMove(e: PointerEvent): void {
     }
     if (!marqueeState.moved) return;
 
-    const currentWorld = screenToWorld({ x: e.clientX, y: e.clientY }, origin, view.value);
+    const currentWorld = clientToWorld(e.clientX, e.clientY);
     const rect = rectFromPoints(marqueeState.startWorld, currentWorld);
     marqueeRect.value = rect;
 
@@ -1042,7 +1073,7 @@ function onViewportDrop(e: DragEvent): void {
   const assetId = transfer.getData(SAMPLE_DRAG_MIME);
   if (moduleId === "" && assetId === "") return;
 
-  const world = screenToWorld({ x: e.clientX, y: e.clientY }, viewportOrigin(), view.value);
+  const world = clientToWorld(e.clientX, e.clientY);
   const x = Math.round(world.x - 40);
   const y = Math.round(world.y - 20);
   if (moduleId !== "") {
@@ -1105,6 +1136,15 @@ function onInlineSliderLive(nodeId: string, paramId: string, val: number): void 
 function onInlineSliderCommit(nodeId: string, paramId: string, val: number): void {
   liveParamValues[paramKey(nodeId, paramId)] = val;
   emit("commit-parameter", nodeId, paramId, val);
+}
+
+function onInlineParamsCommit(nodeId: string, params: Readonly<Record<string, number>>): void {
+  const entries = Object.entries(params);
+  if (entries.length === 0) return;
+  for (const [paramId, val] of entries) {
+    liveParamValues[paramKey(nodeId, paramId)] = val;
+  }
+  emit("commit-parameters", nodeId, params);
 }
 
 function onInlineNumberCommit(nodeView: NodeView, param: NodeParameterControl, event: Event): void {
@@ -1173,8 +1213,9 @@ function isFormFieldTarget(target: EventTarget | null): boolean {
 function viewportCenterWorld(): Point {
   const vp = viewportRef.value;
   if (vp === null) return { x: 320, y: 260 };
-  const rect = vp.getBoundingClientRect();
-  return screenToWorld({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, viewportOrigin(), view.value);
+  const viewW = vp.clientWidth || vp.getBoundingClientRect().width;
+  const viewH = vp.clientHeight || vp.getBoundingClientRect().height;
+  return screenToWorld({ x: viewW / 2, y: viewH / 2 }, { left: 0, top: 0 }, view.value);
 }
 
 function currentPasteTargetWorld(): Point {
@@ -1383,7 +1424,7 @@ onBeforeUnmount(() => {
     }
   }
 });
-function findFreeSpot(width = 248, height = 200): Point {
+function findFreeSpot(width = 248, height = 300): Point {
   const center = viewportCenterWorld();
   const start = { x: Math.round(center.x - width / 2), y: Math.round(center.y - height / 2) };
   const placed = nodeViews.value.map((view) => ({ x: view.x, y: view.y, width: 248, height: view.height }));
@@ -1392,7 +1433,7 @@ function findFreeSpot(width = 248, height = 200): Point {
   // unclickable (M2.5-10d-03, control port hidden by OUTPUT at 1920x1080).
   const terminal = outputNodePosition.value;
   placed.push({ x: terminal.x, y: terminal.y, width: NODE_WIDTH, height: OUTPUT_NODE_HEIGHT });
-  const margin = 24;
+  const margin = 28;
   const collides = (candidate: { x: number; y: number }): boolean =>
     placed.some((box) =>
       candidate.x < box.x + box.width + margin &&
@@ -1401,8 +1442,8 @@ function findFreeSpot(width = 248, height = 200): Point {
       candidate.y + height + margin > box.y,
     );
   if (!collides(start)) return start;
-  const stepX = 280;
-  const stepY = 240;
+  const stepX = 296;
+  const stepY = 332;
   const ringDirections: readonly (readonly [number, number])[] = [
     [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
   ];
@@ -1652,6 +1693,18 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
                 :data-port-kind="port.kind"
                 @pointerdown="onPortPointerDown(nodeView, port, 'out', index, $event)"
               ></span>
+
+              <!-- Interactive DAW-style Node Visualizer Widget -->
+              <NodeVisualizer
+                :node-id="nodeView.id"
+                :module-id="nodeView.moduleId"
+                :parameters="nodeView.parameters"
+                :disabled="busy || nodeView.locked"
+                :t="t"
+                @live="(paramId, val) => onInlineSliderLive(nodeView.id, paramId, val)"
+                @commit="(paramId, val) => onInlineSliderCommit(nodeView.id, paramId, val)"
+                @commit-batch="(params) => onInlineParamsCommit(nodeView.id, params)"
+              />
 
               <!-- Inline Parameter Controls (Liquid Glass Slider + Exact Numeric Input) -->
               <div v-if="nodeView.parameters.length > 0" class="node-inline-params" @pointerdown.stop>
@@ -2096,11 +2149,22 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
   min-width: 0;
 }
 
+.node-picker :deep(.lg-menu-root) {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .node-picker :deep(.lg-menu-trigger) {
-  max-width: 176px;
+  max-width: 100%;
   font-family: var(--anae-font-mono);
   font-size: 11px;
   padding: 4px 10px;
+}
+
+.node-picker :deep(.lg-menu-label) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Host shell for Draw / Script / Canvas-Scoped Sweep-to-Halo Aura / Floating Agent Dock */
@@ -2652,16 +2716,21 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
   position: absolute;
   top: 12px;
   right: 14px;
+  left: 14px;
   z-index: 20;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
+  pointer-events: none;
 }
 
 .selection-hud-pill,
 .zoom-hud-pill {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 4px;
   padding: 3px 6px;
   border-radius: var(--anae-radius-pill);
@@ -2669,6 +2738,7 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
   background: var(--anae-bg-topbar);
   box-shadow: var(--anae-glass-rim-subtle), 0 6px 18px rgba(0, 0, 0, 0.28);
   backdrop-filter: blur(18px) saturate(160%);
+  pointer-events: auto;
 }
 
 .sel-count {
@@ -2677,6 +2747,8 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
   font-weight: 600;
   color: var(--anae-accent-primary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .hud-btn {
@@ -2739,7 +2811,7 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
   z-index: 35;
   display: flex;
   justify-content: center;
-  padding: 0 16px;
+  padding: 0 10px;
   pointer-events: none;
 }
 
@@ -2893,7 +2965,7 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
 .agent-capsule {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 6px;
   width: 100%;
 }
 
@@ -2901,10 +2973,10 @@ defineExpose({ viewportCenterWorld, findFreeSpot });
 .thinking-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex: 0 0 auto;
-  height: 32px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 9px;
   border-radius: var(--anae-radius-pill);
   border: 1px solid var(--anae-glass-pill-border);
   background: var(--anae-glass-pill-active);

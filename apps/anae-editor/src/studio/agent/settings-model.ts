@@ -223,6 +223,7 @@ export function describeEndpoint(profile: AgentProfile): string {
  */
 export const FALLBACK_PROVIDER_PRESETS: readonly AgentProviderPreset[] = [
   { id: "openai", label: "OpenAI", kind: "cloud", defaultBaseUrl: "https://api.openai.com/v1", defaultModel: "", requiresApiKey: true, verified: false, note: "OpenAI Chat Completions 兼容协议。" },
+  { id: "gemini", label: "Google Gemini", kind: "cloud", defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", defaultModel: "", requiresApiKey: true, verified: false, note: "Google Gemini OpenAI 兼容协议（/v1beta/openai）。" },
   { id: "deepseek", label: "DeepSeek", kind: "cloud", defaultBaseUrl: "https://api.deepseek.com/v1", defaultModel: "", requiresApiKey: true, verified: false, note: "DeepSeek 兼容协议。" },
   { id: "qwen", label: "Qwen / DashScope", kind: "cloud", defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", defaultModel: "", requiresApiKey: true, verified: false, note: "DashScope 兼容模式。" },
   { id: "qwen-beijing", label: "Qwen / Model Studio (Beijing)", kind: "cloud", defaultBaseUrl: "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1", defaultModel: "qwen3.8-omni-flash", requiresApiKey: true, verified: false, note: "阿里云百炼北京地域兼容模式；文本模式自动发送 modalities=[\"text\"]。" },

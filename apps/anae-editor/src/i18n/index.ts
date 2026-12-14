@@ -1,18 +1,21 @@
 import { enUS } from "./en-US.ts";
 import { jaJP } from "./ja-JP.ts";
 import { zhCN, type MessageKey } from "./zh-CN.ts";
+import { zhTW } from "./zh-TW.ts";
 
-export type Locale = "zh-CN" | "ja-JP" | "en-US";
+export type Locale = "zh-CN" | "zh-TW" | "ja-JP" | "en-US";
 export type { MessageKey };
 
 export const SUPPORTED_LOCALES: readonly { readonly id: Locale; readonly label: string; readonly shortLabel: string }[] = [
-  { id: "zh-CN", label: "简体中文", shortLabel: "中文" },
+  { id: "zh-CN", label: "简体中文", shortLabel: "简中" },
+  { id: "zh-TW", label: "繁體中文", shortLabel: "繁中" },
   { id: "ja-JP", label: "日本語", shortLabel: "日本語" },
   { id: "en-US", label: "English", shortLabel: "EN" },
 ];
 
 const MESSAGES: Readonly<Record<Locale, Readonly<Record<MessageKey, string>>>> = {
   "zh-CN": zhCN,
+  "zh-TW": zhTW,
   "ja-JP": jaJP,
   "en-US": enUS,
 };
@@ -51,6 +54,35 @@ const MODULE_DISPLAY_LABELS: Readonly<Record<Locale, Readonly<Record<string, str
     "anae.lfo": "低频振荡器",
     "anae.event-source": "事件源",
     "anae.sample-player": "采样播放器",
+  },
+  "zh-TW": {
+    "anae.sine": "正弦振盪器",
+    "anae.triangle": "三角波",
+    "anae.square": "方波",
+    "anae.sawtooth": "鋸齒波",
+    "anae.fm": "FM 振盪器",
+    "anae.white-noise": "白雜訊",
+    "anae.pink-noise": "粉紅雜訊",
+    "anae.noise-burst": "雜訊脈衝",
+    "anae.lowpass": "低通濾波",
+    "anae.highpass": "高通濾波",
+    "anae.bandpass": "帶通濾波",
+    "anae.notch": "陷波濾波",
+    "anae.parametric-eq": "參數等化器",
+    "anae.distortion": "失真",
+    "anae.saturation": "飽和",
+    "anae.delay": "延遲",
+    "anae.reverb": "混響",
+    "anae.modal-resonator": "模態共振",
+    "anae.compressor": "壓縮器",
+    "anae.limiter": "限幅器",
+    "anae.gain": "增益",
+    "anae.pan": "聲像",
+    "anae.mixer": "混音器",
+    "anae.gate": "閘門",
+    "anae.lfo": "低頻振盪器",
+    "anae.event-source": "事件源",
+    "anae.sample-player": "取樣播放器",
   },
   "ja-JP": {
     "anae.sine": "サイン波",
@@ -131,6 +163,7 @@ export function formatModuleDisplayName(locale: Locale, moduleId: string): strin
   if (moduleId.startsWith("anae.subgraph.")) {
     const suffix = moduleId.slice("anae.subgraph.".length);
     if (locale === "zh-CN") return `子图 · ${suffix}`;
+    if (locale === "zh-TW") return `子圖 · ${suffix}`;
     if (locale === "ja-JP") return `サブグラフ · ${suffix}`;
     return `Subgraph · ${suffix}`;
   }

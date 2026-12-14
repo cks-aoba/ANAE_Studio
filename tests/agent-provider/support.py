@@ -398,6 +398,26 @@ class FakeModelServer:
                 if scenario == "no_choices":
                     self._json(200, {"model": "fake-chat", "choices": []})
                     return
+                if scenario == "thinking_length_cutoff":
+                    # Simulates reasoning models (e.g. Gemini thinking / o-series)
+                    # whose hidden thought tokens exhaust a small max_tokens cap
+                    # before any visible assistant content is emitted.
+                    max_tokens = body.get("max_tokens") if isinstance(body, dict) else None
+                    if isinstance(max_tokens, int) and max_tokens <= 32:
+                        self._json(200, {
+                            "model": body.get("model", "fake-chat") if isinstance(body, dict) else "fake-chat",
+                            "choices": [{"message": {"role": "assistant"},
+                                         "finish_reason": "length"}],
+                            "usage": fake.usage,
+                        })
+                        return
+                    self._json(200, {
+                        "model": body.get("model", "fake-chat") if isinstance(body, dict) else "fake-chat",
+                        "choices": [{"message": {"role": "assistant", "content": "OK"},
+                                     "finish_reason": "stop"}],
+                        "usage": fake.usage,
+                    })
+                    return
                 if scenario == "stream":
                     self._stream(body, pieces=fake.stream_pieces, finish=True,
                                  usage=fake.usage)

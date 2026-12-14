@@ -7,7 +7,18 @@ import {
   type ParameterDefinition,
   type SaveResult,
 } from "../../../../../packages/anae-api-client/src/index.ts";
+import type { AudioExportOptions } from "../../audio-export.ts";
 import { formatModuleDisplayName, translate, type Locale, type MessageKey } from "../../i18n/index.ts";
+import {
+  DEFAULT_UI_SCALE,
+  isDarkTheme,
+  parseStoredTheme,
+  parseUiScale,
+  STUDIO_THEMES,
+  themeMetaFor,
+  type StudioTheme,
+  type UiScaleOption,
+} from "../theme.ts";
 import { createBrowserAudioHost } from "./previewController.ts";
 import {
   COMBINED_PROJECT_PATH,
@@ -17,7 +28,7 @@ import {
   type StudioStateSnapshot,
 } from "./projectStore.ts";
 
-export type StudioTheme = "dark" | "light";
+export type { StudioTheme, UiScaleOption };
 
 interface HarnessState {
   revision: number | null;
@@ -78,7 +89,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>, hooks?:
   const initialLocale: Locale = (() => {
     try {
       const saved = window.localStorage.getItem("anae.locale");
-      if (saved === "en-US" || saved === "ja-JP" || saved === "zh-CN") return saved;
+      if (saved === "en-US" || saved === "ja-JP" || saved === "zh-CN" || saved === "zh-TW") return saved;
       return "zh-CN";
     } catch {
       return "zh-CN";
@@ -89,12 +100,26 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>, hooks?:
     (() => {
       try {
         const saved = window.localStorage.getItem("anae.theme.v2");
-        return saved === "dark" ? "dark" : "light";
+        return parseStoredTheme(saved);
       } catch {
         return "light";
       }
     })(),
   );
+
+  const uiScale = ref<UiScaleOption>(
+    (() => {
+      try {
+        const saved = window.localStorage.getItem("anae.uiScale");
+        return saved === null ? DEFAULT_UI_SCALE : parseUiScale(saved);
+      } catch {
+        return DEFAULT_UI_SCALE;
+      }
+    })(),
+  );
+
+  const isDark = computed(() => isDarkTheme(theme.value));
+  const themeMeta = computed(() => themeMetaFor(theme.value));
 
   const scriptDirty = ref(false);
   const controller: StudioController = createStudioController({
@@ -146,6 +171,20 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>, hooks?:
     { immediate: true },
   );
 
+  watch(
+    uiScale,
+    (nextScale) => {
+      document.documentElement.style.zoom = String(nextScale);
+      document.documentElement.style.setProperty("--anae-ui-scale", String(nextScale));
+      try {
+        window.localStorage.setItem("anae.uiScale", String(nextScale));
+      } catch {
+        // Ignore storage errors in restricted environments.
+      }
+    },
+    { immediate: true },
+  );
+
   function t(key: MessageKey, params?: Readonly<Record<string, string | number>>): string {
     return translate(snapshot.value.locale, key, params);
   }
@@ -165,7 +204,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>, hooks?:
   }
 
   function toggleLocale(): void {
-    const order: readonly Locale[] = ["zh-CN", "ja-JP", "en-US"];
+    const order: readonly Locale[] = ["zh-CN", "zh-TW", "ja-JP", "en-US"];
     const idx = order.indexOf(snapshot.value.locale);
     setLocale(order[(idx + 1) % order.length] ?? "zh-CN");
   }
@@ -175,7 +214,13 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>, hooks?:
   }
 
   function toggleTheme(): void {
-    theme.value = theme.value === "dark" ? "light" : "dark";
+    const order = STUDIO_THEMES.map((item) => item.id);
+    const idx = order.indexOf(theme.value);
+    theme.value = order[(idx + 1) % order.length] ?? "light";
+  }
+
+  function setUiScale(next: UiScaleOption): void {
+    uiScale.value = parseUiScale(next);
   }
 
   function moduleDefinitionFor(node: NodeInstance): ModuleDefinition | undefined {
@@ -229,6 +274,9 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>, hooks?:
     apiBaseLabel: client.baseUrl,
     snapshot,
     theme,
+    isDark,
+    themeMeta,
+    uiScale,
     nodes,
     connections,
     selectedNode,
@@ -242,6 +290,7 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>, hooks?:
     toggleLocale,
     setTheme,
     toggleTheme,
+    setUiScale,
     setStatusNote: (message: string) => controller.setStatusNote(message),
     selectNode: (nodeId: string) => controller.selectNode(nodeId),
     setSelection: (nodeIds: readonly string[]) => controller.setSelection(nodeIds),
@@ -304,6 +353,8 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>, hooks?:
     applyParameter: () => void controller.applyParameter(),
     commitNodeParameter: (nodeId: string, parameterId: string, value: number) =>
       void controller.commitNodeParameter(nodeId, parameterId, value),
+    commitNodeParameters: (nodeId: string, params: Readonly<Record<string, number>>) =>
+      void controller.commitNodeParameters(nodeId, params),
     undoLastCommand: () => void controller.undo(),
     redoLastCommand: () => void controller.redo(),
     scriptDirty,
@@ -312,5 +363,6 @@ export function useStudio(previewAudioRef: Ref<HTMLAudioElement | null>, hooks?:
     previewProject: (seconds: number) => controller.preview(seconds),
     stopPreview: () => controller.stopPreview(),
     exportProject: (seconds: number) => void controller.exportWav(seconds),
+    exportAudio: (options: AudioExportOptions) => controller.exportAudio(options),
   };
 }

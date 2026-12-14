@@ -200,12 +200,17 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+function clientXToLocal(el: HTMLDivElement, clientX: number): number {
+  const rect = el.getBoundingClientRect();
+  const scale = rect.width > 0 && el.offsetWidth > 0 ? rect.width / el.offsetWidth : 1;
+  return (clientX - rect.left) / scale;
+}
+
 function clientXToIndex(clientX: number): number {
   const el = rootRef.value;
   const list = slots.value;
   if (el === null || list.length === 0) return activeIndex.value;
-  const rect = el.getBoundingClientRect();
-  const rel = clientX - rect.left;
+  const rel = clientXToLocal(el, clientX);
   for (let i = 0; i < list.length; i += 1) {
     const slot = list[i]!;
     if (rel <= slot.left + slot.width) return i;
@@ -217,10 +222,9 @@ function clientXToTrackX(clientX: number): number {
   const el = rootRef.value;
   const list = slots.value;
   if (el === null || list.length === 0) return targetX;
-  const rect = el.getBoundingClientRect();
   const minX = list[0]!.centerX;
   const maxX = list[list.length - 1]!.centerX;
-  return clamp(MARGIN_X + (clientX - rect.left), minX, maxX);
+  return clamp(MARGIN_X + clientXToLocal(el, clientX), minX, maxX);
 }
 
 function selectByIndex(idx: number, withTravelKick = true): void {
