@@ -80,6 +80,29 @@
   --anae-shadow-card: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
   --anae-shadow-elevated: 0 20px 50px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);
 
+  /* Brand Logo Tokens (adaptive per theme) */
+  --anae-logo-anae: #4f8cff;
+  --anae-logo-anae-glow: rgba(79, 140, 255, 0.28);
+  --anae-logo-studio: #f1f5f9;
+  --anae-logo-studio-stroke: rgba(10, 12, 18, 0.88);
+  --anae-logo-studio-stroke-w: 18px;
+
+  /* Node Visualizer Surface */
+  --anae-viz-bg: rgba(7, 10, 16, 0.74);
+  --anae-viz-border: rgba(255, 255, 255, 0.09);
+  --anae-viz-grid: rgba(255, 255, 255, 0.075);
+  --anae-viz-axis: rgba(255, 255, 255, 0.16);
+  --anae-viz-text: #f4f5f8;
+  --anae-viz-muted: #8a92a4;
+  --anae-viz-handle-core: #0b0e15;
+  --anae-viz-audio: #38bdf8;
+  --anae-viz-control: #c084fc;
+  --anae-viz-event: #fbbf24;
+  --anae-viz-play: #34d399;
+  --anae-viz-grad-top: 0.48;
+  --anae-viz-grad-mid: 0.18;
+  --anae-viz-grad-bot: 0.02;
+
   /* Radii & Layout Metrics */
   --anae-radius-xs: 6px;
   --anae-radius-sm: 10px;
@@ -151,4 +174,121 @@
   --anae-selected-glow: rgba(0, 122, 255, 0.18);
   --anae-shadow-card: 0 8px 24px rgba(15, 23, 42, 0.075), 0 1px 3px rgba(15, 23, 42, 0.05);
   --anae-shadow-elevated: 0 16px 40px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+
+  --anae-logo-anae: #d62828;
+  --anae-logo-anae-glow: transparent;
+  --anae-logo-studio: #334155;
+  --anae-logo-studio-stroke: rgba(255, 255, 255, 0.82);
+  --anae-logo-studio-stroke-w: 14px;
+
+  --anae-viz-bg: rgba(235, 241, 249, 0.84);
+  --anae-viz-border: rgba(15, 23, 42, 0.1);
+  --anae-viz-grid: rgba(15, 23, 42, 0.075);
+  --anae-viz-axis: rgba(15, 23, 42, 0.18);
+  --anae-viz-text: #111318;
+  --anae-viz-muted: #647082;
+  --anae-viz-handle-core: #ffffff;
+  --anae-viz-audio: #0284c7;
+  --anae-viz-control: #9333ea;
+  --anae-viz-event: #d97706;
+  --anae-viz-play: #16a34a;
+  --anae-viz-grad-top: 0.36;
+  --anae-viz-grad-mid: 0.14;
+  --anae-viz-grad-bot: 0.015;
+}
+
+/* Theme 3: Retro Synth (Teenage Engineering K.O. II / Braun Industrial Hardware)
+ * Cool matte anodized chassis + cream faceplate header + smoked-black LCD displays
+ * + Swiss Signal Vermilion orange & vintage seafoam-teal hardware accents.
+ */
+[data-theme="synth"] {
+  color-scheme: light;
+
+  --anae-bg-app: #c1c6ca;
+  --anae-bg-topbar: rgba(239, 236, 226, 0.95);
+  --anae-bg-panel: rgba(209, 213, 217, 0.95);
+  --anae-bg-panel-alt: rgba(196, 201, 205, 0.92);
+  --anae-bg-canvas: #bcc2c6;
+  --anae-bg-card: rgba(244, 242, 235, 0.97);
+  --anae-bg-card-solid: #efede5;
+  --anae-glass-control-surface: #e6e5de;
+  --anae-glass-bar-surface: #d4d8dc;
+  --anae-bg-card-header: rgba(26, 29, 33, 0.045);
+  --anae-bg-control: rgba(244, 242, 235, 0.72);
+  --anae-bg-control-hover: rgba(255, 254, 249, 0.94);
+  --anae-bg-well: rgba(26, 29, 33, 0.09);
+  --anae-bg-input: rgba(248, 247, 242, 0.96);
+  --anae-bg-statusbar: rgba(226, 224, 215, 0.97);
+
+  /* Precision perforated speaker-grille dot matrix & subtle hardware lighting */
+  --anae-canvas-dot: rgba(26, 29, 33, 0.23);
+  --anae-ambient-1: rgba(235, 75, 36, 0.07);
+  --anae-ambient-2: rgba(45, 125, 99, 0.06);
+  --anae-ambient-3: rgba(255, 253, 245, 0.18);
+
+  /* Matte mechanical bevel borders & off-white hardware keycaps */
+  --anae-border-subtle: rgba(26, 29, 33, 0.13);
+  --anae-border-default: rgba(26, 29, 33, 0.21);
+  --anae-border-strong: rgba(26, 29, 33, 0.34);
+  --anae-border-focus: #e8481d;
+  --anae-glass-rim-top: inset 0 1px 0 rgba(255, 254, 249, 0.9);
+  --anae-glass-rim-subtle: inset 0 1px 0 rgba(255, 254, 249, 0.68);
+  --anae-glass-inner-depth: inset 0 -1px 0 rgba(20, 22, 26, 0.12);
+  --anae-glass-pill-active: linear-gradient(180deg, #f7f5ee 0%, #e7e4d9 100%);
+  --anae-glass-pill-border: rgba(26, 29, 33, 0.22);
+
+  /* Crisp silkscreen ink hierarchy */
+  --anae-text-primary: #1a1d21;
+  --anae-text-secondary: #494e54;
+  --anae-text-muted: #696f76;
+  --anae-text-inverse: #faf8f2;
+
+  /* TE Signal Vermilion Orange + RIDDIM Vintage Seafoam-Teal Play */
+  --anae-accent-primary: #e8481d;
+  --anae-accent-primary-soft: rgba(232, 72, 29, 0.15);
+  --anae-accent-play: #2c7a62;
+  --anae-accent-play-hover: #22634f;
+  --anae-accent-warn: #d97706;
+  --anae-accent-danger: #c93227;
+  --anae-accent-danger-bg: rgba(201, 50, 39, 0.12);
+
+  /* Hardware Patch Cable Semantics (Orange Audio / Seafoam Control / Amber Sync) */
+  --anae-signal-audio: #e8481d;
+  --anae-signal-audio-end: #c73712;
+  --anae-signal-control: #2c7a62;
+  --anae-signal-control-end: #1e5c49;
+  --anae-signal-event: #c97b10;
+  --anae-signal-event-end: #a35d08;
+  --anae-signal-agent-1: #eb4b24;
+  --anae-signal-agent-2: #f59e0b;
+  --anae-signal-agent-3: #2c7a62;
+  --anae-signal-agent-4: #475569;
+
+  --anae-selected-ring: rgba(232, 72, 29, 0.94);
+  --anae-selected-glow: rgba(232, 72, 29, 0.22);
+  --anae-shadow-card: 0 2px 0 rgba(20, 22, 26, 0.14), 0 10px 24px rgba(20, 22, 26, 0.12);
+  --anae-shadow-elevated: 0 3px 0 rgba(20, 22, 26, 0.16), 0 18px 40px rgba(20, 22, 26, 0.18);
+
+  /* Industrial Silkscreen Brand Logo (Signal Vermilion ANAE + Matte Charcoal Studio) */
+  --anae-logo-anae: #e6451b;
+  --anae-logo-anae-glow: transparent;
+  --anae-logo-studio: #1c1f23;
+  --anae-logo-studio-stroke: rgba(239, 236, 226, 0.92);
+  --anae-logo-studio-stroke-w: 14px;
+
+  /* K.O. II Smoked-Black Segment LCD Instrument Wells */
+  --anae-viz-bg: #141618;
+  --anae-viz-border: rgba(20, 22, 26, 0.55);
+  --anae-viz-grid: rgba(244, 241, 232, 0.08);
+  --anae-viz-axis: rgba(244, 241, 232, 0.18);
+  --anae-viz-text: #f3f1e8;
+  --anae-viz-muted: #93989f;
+  --anae-viz-handle-core: #141618;
+  --anae-viz-audio: #ff5b2e;
+  --anae-viz-control: #4ad9ad;
+  --anae-viz-event: #ffb42e;
+  --anae-viz-play: #54e0b6;
+  --anae-viz-grad-top: 0.5;
+  --anae-viz-grad-mid: 0.19;
+  --anae-viz-grad-bot: 0.02;
 }

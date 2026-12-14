@@ -413,15 +413,18 @@ test("projectStore handles 409 REVISION_CONFLICT by refreshing server graph once
   assert.match(store.snapshot().ephemeral.error ?? "", /409.*expected revision 1 does not match 5/);
 });
 
-test("i18n dynamically formats unknown third-party and subgraph module IDs across zh-CN, ja-JP, and en-US", () => {
+test("i18n dynamically formats unknown third-party and subgraph module IDs across zh-CN, zh-TW, ja-JP, and en-US", () => {
   assert.equal(formatModuleDisplayName("zh-CN", "anae.sine"), "正弦振荡器");
+  assert.equal(formatModuleDisplayName("zh-TW", "anae.sine"), "正弦振盪器");
   assert.equal(formatModuleDisplayName("ja-JP", "anae.sine"), "サイン波");
   assert.equal(formatModuleDisplayName("en-US", "anae.sine"), "Sine Oscillator");
   assert.equal(formatModuleDisplayName("zh-CN", "anae.subgraph.energy-pulse"), "子图 · energy-pulse");
+  assert.equal(formatModuleDisplayName("zh-TW", "anae.subgraph.energy-pulse"), "子圖 · energy-pulse");
   assert.equal(formatModuleDisplayName("ja-JP", "anae.subgraph.energy-pulse"), "サブグラフ · energy-pulse");
   assert.equal(formatModuleDisplayName("en-US", "anae.subgraph.energy-pulse"), "Subgraph · energy-pulse");
   assert.equal(formatModuleDisplayName("zh-CN", "community.granular-cloud"), "Community Granular Cloud");
   assert.equal(translate("zh-CN", "menu.file"), "文件");
+  assert.equal(translate("zh-TW", "menu.file"), "檔案");
   assert.equal(translate("ja-JP", "menu.file"), "ファイル");
   assert.equal(translate("en-US", "menu.file"), "File");
   assert.equal(translate("en-US", "modules.sectionMeta", { count: 42 }), "42");
@@ -887,4 +890,119 @@ test("project save paths always carry the .soundgraph suffix", () => {
   assert.equal(normalizeProjectPath("demo.soundgraph.json"), "demo.soundgraph.json");
   assert.equal(normalizeProjectPath("  /tmp/a  "), "/tmp/a.soundgraph");
   assert.equal(normalizeProjectPath("   "), "untitled.soundgraph");
+});
+
+test("commitNodeParameters sends multiple parameter updates in one atomic command batch", async () => {
+  const bandpassModule: ModuleDefinition = {
+    id: "anae.bandpass",
+    version: "0.1.0",
+    description: "Bandpass filter",
+    inputs: [{ id: "audioIn", kind: "audio", channels: "input" }],
+    outputs: [{ id: "audioOut", kind: "audio", channels: "input" }],
+    parameters: [
+      { id: "frequency", description: "Center frequency", unit: "Hz", minimum: 20, maximum: 20000, default: 1000, automatable: true },
+      { id: "q", description: "Resonance Q", unit: "unitless", minimum: 0.1, maximum: 20, default: 1, automatable: true },
+    ],
+  };
+
+  let currentRev = 1;
+  let currentGraph: SoundGraph = {
+    schemaVersion: "0.2.0",
+    graphId: "bp-demo",
+    revision: currentRev,
+    seed: 1,
+    layers: [{ id: "main", name: "Main", locked: false }],
+    nodes: [
+      {
+        id: "bp-1",
+        moduleId: "anae.bandpass",
+        moduleVersion: "0.1.0",
+        layerId: "main",
+        parameters: { frequency: 1000, q: 1 },
+      },
+    ],
+    connections: [],
+    timeline: [],
+    output: { nodeId: "bp-1", portId: "audioOut" },
+  };
+
+  const recordedBatches: Array<readonly unknown[]> = [];
+  const fakeClient: AneApiClient = {
+    ...agentStubs,
+    baseUrl: "http://fake.test",
+    async health() {
+      return {
+        service: "anae-api/1",
+        native: { loaded: true },
+        moduleCatalog: { count: 1 },
+        sessions: [],
+      };
+    },
+    async modules() { return [bandpassModule]; },
+    async createProject() { throw new Error("not used"); },
+    async openProject(path) {
+      return { sessionId: "s-bp", path, graphId: "bp-demo", revision: makeRevision(currentRev) };
+    },
+    async listProjects() { return []; },
+    async project() {
+      return { sessionId: "s-bp", path: "bp.soundgraph.json", graphId: "bp-demo", revision: makeRevision(currentRev), snapshot: {}, samples: [] };
+    },
+    async graph() {
+      return { revision: makeRevision(currentRev), graph: currentGraph, modules: [bandpassModule] };
+    },
+    async code() { throw new Error("not used"); },
+    async validateCode() { throw new Error("not used"); },
+    async completeCode() { throw new Error("not used"); },
+    async previewCode() { throw new Error("not used"); },
+    async applyCode() { throw new Error("not used"); },
+    async dialogOpenProject() { return { path: null, cancelled: true }; },
+    async dialogSaveProject() { return { path: null, cancelled: true }; },
+    async events(_sid, after = 0) { return { revision: makeRevision(currentRev), events: [], lastSequence: after }; },
+    async commitEdit() { throw new Error("not used"); },
+    async applyCommand(_session, request) {
+      recordedBatches.push(request.operations);
+      currentRev += 1;
+      const nextNodes = currentGraph.nodes.map((node) => {
+        const nextParams = { ...node.parameters };
+        for (const op of request.operations) {
+          if (op.type === "parameter.set" && op.nodeId === node.id) {
+            nextParams[op.parameterId] = op.value;
+          }
+        }
+        return { ...node, parameters: nextParams };
+      });
+      currentGraph = { ...currentGraph, revision: currentRev, nodes: nextNodes };
+      return {
+        revision: makeRevision(currentRev),
+        graph: currentGraph,
+        definitions: [],
+        receipt: {},
+        replayed: false,
+        history: { undoDepth: 1, redoDepth: 0 },
+      };
+    },
+    async undo() { throw new Error("not used"); },
+    async redo() { throw new Error("not used"); },
+    async history() { return { undoDepth: 0, redoDepth: 0 }; },
+    async save() { throw new Error("not used"); },
+    async renderWav() { throw new Error("not used"); },
+    async previewWav() { throw new Error("not used"); },
+    async renderMetadata() { throw new Error("not used"); },
+    async analyze() { throw new Error("not used"); },
+    async close() { return { sessionId: "s-bp", closed: true }; },
+  };
+
+  const silentAudioHost: PreviewAudioHost = { async attachAndPlay() {}, stopAndRelease() {} };
+  const store = createStudioController({ client: fakeClient, audioHost: silentAudioHost, autoStartProject: false });
+  await store.bootstrap();
+  await store.openProjectPath("bp.soundgraph.json");
+
+  await store.commitNodeParameters("bp-1", { frequency: 2670, q: 7.5 });
+
+  assert.equal(recordedBatches.length, 1);
+  assert.equal(recordedBatches[0]!.length, 2);
+  const updated = store.snapshot().authoritative.graph?.nodes.find((n) => n.id === "bp-1");
+  assert.equal(updated?.parameters["frequency"], 2670);
+  assert.equal(updated?.parameters["q"], 7.5);
+  assert.equal(store.snapshot().ephemeral.undoDepth, 1);
 });

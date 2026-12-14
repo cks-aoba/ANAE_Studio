@@ -23,6 +23,12 @@ PRESETS: List[Dict[str, Any]] = [
         "note": "OpenAI Chat Completions 兼容协议。本环境未用真实密钥验证；模型列表与能力以服务端返回为准。",
     },
     {
+        "id": "gemini", "label": "Google Gemini", "kind": "cloud",
+        "defaultBaseUrl": "https://generativelanguage.googleapis.com/v1beta/openai", "defaultModel": "",
+        "requiresApiKey": True, "verified": False,
+        "note": "Google Gemini OpenAI 兼容协议（/v1beta/openai）。本环境未用真实密钥验证；模型列表与能力以服务端返回为准。",
+    },
+    {
         "id": "deepseek", "label": "DeepSeek", "kind": "cloud",
         "defaultBaseUrl": "https://api.deepseek.com/v1", "defaultModel": "",
         "requiresApiKey": True, "verified": False,

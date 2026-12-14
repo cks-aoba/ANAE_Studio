@@ -1857,10 +1857,11 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       modelsSupported.value = result.supported;
       modelsMessage.value = result.message;
     } catch (error) {
+      const parsed = errorFrom(error);
       models.value = [];
       modelsSupported.value = false;
-      modelsMessage.value = "";
-      agentError.value = errorFrom(error);
+      modelsMessage.value = parsed.message;
+      agentError.value = parsed;
     } finally {
       modelsLoading.value = false;
     }
@@ -1877,10 +1878,11 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       // shows the hint and the user types the model id manually.
       if (!result.supported) agentError.value = null;
     } catch (error) {
+      const parsed = errorFrom(error);
       models.value = [];
       modelsSupported.value = false;
-      modelsMessage.value = "";
-      agentError.value = errorFrom(error);
+      modelsMessage.value = parsed.message;
+      agentError.value = parsed;
     } finally {
       modelsLoading.value = false;
     }

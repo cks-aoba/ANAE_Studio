@@ -141,7 +141,7 @@ class AgentService:
         unchanged, the stored key is reused for this explicit request only.
         """
 
-        resolved = self._candidate_resolved(body)
+        resolved = self._candidate_resolved(body, require_model=False)
         provider = create_provider(resolved)
         try:
             models = provider.list_models()
@@ -152,12 +152,13 @@ class AgentService:
         return {"models": [model.to_dict() for model in models],
                 "supported": True, "message": "", "profileId": resolved.id}
 
-    def _candidate_resolved(self, body: Mapping[str, Any]):
+    def _candidate_resolved(self, body: Mapping[str, Any], *,
+                            require_model: bool = True):
         from .urls import canonical_base_url
 
         profile_id = body.get("profileId")
         if profile_id is None:
-            return self.settings.candidate(body)
+            return self.settings.candidate(body, require_model=require_model)
         if not isinstance(profile_id, str):
             raise AgentError("INVALID_REQUEST", "profileId 必须是字符串。")
         saved = self.settings.resolve(profile_id)
@@ -172,7 +173,7 @@ class AgentService:
             merged["apiKey"] = body.get("apiKey")
         elif saved.api_key and canonical_base_url(merged["baseUrl"]) == saved.config.base_url:
             merged["apiKey"] = saved.api_key
-        return self.settings.candidate(merged)
+        return self.settings.candidate(merged, require_model=require_model)
 
     def capabilities(self, profile_id: Optional[str] = None) -> Dict[str, Any]:
         resolved = self.settings.resolve(profile_id)
@@ -237,8 +238,8 @@ class AgentService:
 
     def generate_once(self, messages: Sequence[Mapping[str, Any]], *,
                       profile_id: Optional[str] = None,
-                      max_tokens: int = 1_600,
-                      temperature: Optional[float] = 0.2,
+                      max_tokens: Optional[int] = None,
+                      temperature: Optional[float] = None,
                       timeout_ms: int = 90_000,
                       cancel_event: Optional[threading.Event] = None,
                       provider_ref: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -271,16 +272,18 @@ class AgentService:
                 system = content
             else:
                 chat.append(ChatMessage(role=role, content=content))
-        options = getattr(resolved, "options", None)
+        options = resolved.config.options
+        effective_max_tokens = max_tokens if max_tokens is not None else options.max_output_tokens
+        effective_temperature = temperature if temperature is not None else options.temperature
         request = ModelRequest(
             model=resolved.config.model_id,
             messages=chat,
             system=system,
-            temperature=temperature,
-            max_tokens=max_tokens,
+            temperature=effective_temperature,
+            max_tokens=effective_max_tokens,
             stream=False,
-            timeout_ms=timeout_ms,
-            thinking=getattr(options, "thinking", None),
+            timeout_ms=options.timeout_ms or timeout_ms,
+            thinking=options.thinking,
         )
         try:
             response = provider.generate(request)

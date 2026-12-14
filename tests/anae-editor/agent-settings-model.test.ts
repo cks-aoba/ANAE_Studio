@@ -110,7 +110,9 @@ test("the endpoint preview shows the exact URL that will be called", () => {
 
 test("provider presets fall back to a built-in list when the server has not answered", () => {
   const presets = providerPresets([]);
-  assert.ok(presets.length >= 9);
+  assert.ok(presets.length >= 10);
+  const gemini = presets.find((item) => item.id === "gemini");
+  assert.equal(gemini?.defaultBaseUrl, "https://generativelanguage.googleapis.com/v1beta/openai");
   assert.ok(presets.some((preset) => preset.id === "qwen-beijing"));
   assert.ok(presets.some((preset) => preset.id === "mock"));
   const serverList = providerPresets([preset]);

@@ -79,7 +79,7 @@ function prepareCanvas(canvas: HTMLCanvasElement): {
   if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
   if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
   context.setTransform(ratio, 0, 0, ratio, 0, 0);
-  context.fillStyle = tokenColor("--anae-bg-canvas", "#090a0e");
+  context.fillStyle = tokenColor("--anae-viz-bg", tokenColor("--anae-bg-canvas", "#090a0e"));
   context.fillRect(0, 0, width, height);
   return { context, width, height };
 }
@@ -171,7 +171,7 @@ function drawWaveform(): void {
   const middle = height / 2;
   const player = props.player;
   const live = props.playing && player && !player.paused && !decoding.value && channels.length;
-  const accent = tokenColor("--anae-accent-primary", "#3291ff");
+  const accent = tokenColor("--anae-viz-audio", tokenColor("--anae-accent-primary", "#3291ff"));
   context.lineJoin = "round";
   context.lineWidth = 1.6;
   if (!live || !player) {
@@ -188,7 +188,7 @@ function drawWaveform(): void {
   const end = Math.floor(player.currentTime * sampleRate);
   const span = Math.max(1, Math.round(sampleRate * 0.032));
   for (const [index, samples] of channels.entries()) {
-    context.strokeStyle = index ? tokenColor("--anae-signal-audio", "#38bdf8") : accent;
+    context.strokeStyle = index ? tokenColor("--anae-viz-control", "#bf5af2") : accent;
     context.globalAlpha = index ? 0.62 : 1;
     context.beginPath();
     for (let x = 0; x <= width; x++) {
@@ -210,15 +210,15 @@ function drawSpectrum(): void {
   const { context, width, height } = setup;
   const current = analysis.value;
   if (!current) {
-    context.fillStyle = tokenColor("--anae-signal-audio", "#38bdf8");
-    context.globalAlpha = 0.4;
+    context.fillStyle = tokenColor("--anae-viz-audio", "#38bdf8");
+    context.globalAlpha = 0.45;
     for (let i = 0; i < SPECTRUM_BARS; i++) context.fillRect(i * width / SPECTRUM_BARS, height - 4, width / SPECTRUM_BARS * 0.65, 2);
     context.globalAlpha = 1;
     return;
   }
   if (current.bars.length === 0) return;
   const barWidth = width / current.bars.length;
-  context.fillStyle = tokenColor("--anae-signal-audio", "#38bdf8");
+  context.fillStyle = tokenColor("--anae-viz-audio", "#38bdf8");
   context.globalAlpha = 0.85;
   for (let bar = 0; bar < current.bars.length; bar += 1) {
     const decibels = 20 * Math.log10((current.bars[bar] ?? 0) + 1e-12);
@@ -289,17 +289,21 @@ watch(
 // Redraw when the canvases remount (e.g. after a loading/empty state).
 watch([waveCanvas, spectrumCanvas, () => props.playing, () => props.dark], redraw, { flush: "post" });
 let observer: ResizeObserver | undefined;
+let themeObserver: MutationObserver | undefined;
 
 onMounted(() => {
   observer = new ResizeObserver(redraw);
   if (waveCanvas.value) observer.observe(waveCanvas.value);
   if (spectrumCanvas.value) observer.observe(spectrumCanvas.value);
+  themeObserver = new MutationObserver(redraw);
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   redraw();
   if (props.wav !== null) void analyzeWav();
 });
 
 onBeforeUnmount(() => {
   observer?.disconnect();
+  themeObserver?.disconnect();
   decodeToken += 1;
   if (frameHandle !== null) {
     cancelAnimationFrame(frameHandle);

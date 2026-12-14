@@ -45,7 +45,7 @@ from ..urls import canonical_base_url, endpoint, validate_target
 from .base import StreamCallback
 
 DEFAULT_TIMEOUT_MS = 120_000
-TEST_TIMEOUT_MS = 20_000
+TEST_TIMEOUT_MS = 30_000
 MAX_JSON_BYTES = 2 * 1024 * 1024
 MAX_STREAM_BYTES = 16 * 1024 * 1024
 USER_AGENT = "ANAE-Studio/1 (M3-01 model provider)"
@@ -133,11 +133,14 @@ class OpenAICompatibleProvider:
     def test_connection(self) -> ConnectionTest:
         started = time.monotonic()
         try:
+            # Do not force max_tokens or temperature on connection probes:
+            # reasoning/thinking models (Gemini thinking, OpenAI o-series,
+            # DeepSeek-R1, etc.) either consume a tiny max_tokens budget on
+            # hidden thoughts before emitting any visible content or reject
+            # temperature=0 / deprecated max_tokens outright.
             response = self.generate(ModelRequest(
                 model=self.model,
                 messages=[ChatMessage("user", "Reply with OK.")],
-                temperature=0.0,
-                max_tokens=8,
                 timeout_ms=min(TEST_TIMEOUT_MS, self._timeout_ms),
             ))
         except AgentError as error:
@@ -182,9 +185,15 @@ class OpenAICompatibleProvider:
             content = self._content_text(
                 message.get("content") if isinstance(message, dict) else None)
             reasoning = self._reasoning_text(message) if isinstance(message, dict) else ""
+            finish = self._finish_reason(choice.get("finish_reason") if isinstance(choice, dict) else None)
+            if (content is None or content == "") and reasoning == "" and finish == "length":
+                raise AgentError(
+                    "INVALID_RESPONSE",
+                    "模型在输出正文前达到输出长度上限（finish_reason=length），可能将 token 消耗在内部思考过程，请调大输出上限或关闭深度思考。",
+                    detail="finish_reason=length;empty_content",
+                )
             if content is None and reasoning == "":
                 raise AgentError("INVALID_RESPONSE", "模型响应缺少 assistant content。")
-            finish = self._finish_reason(choice.get("finish_reason") if isinstance(choice, dict) else None)
             usage = self._usage(body.get("usage"))
             return ModelResponse(
                 model=str(body.get("model") or request.model),
@@ -238,6 +247,13 @@ class OpenAICompatibleProvider:
                 text = self._content_text(
                     message.get("content") if isinstance(message, dict) else None)
                 reasoning = self._reasoning_text(message) if isinstance(message, dict) else ""
+                finish = self._finish_reason(choice.get("finish_reason") if isinstance(choice, dict) else None)
+                if (text is None or text == "") and reasoning == "" and finish == "length":
+                    raise AgentError(
+                        "INVALID_RESPONSE",
+                        "模型在输出正文前达到输出长度上限（finish_reason=length），可能将 token 消耗在内部思考过程，请调大输出上限或关闭深度思考。",
+                        detail="finish_reason=length;empty_content",
+                    )
                 if text is None and reasoning == "":
                     raise AgentError("INVALID_RESPONSE", "模型响应缺少 assistant content。")
                 on_event(StreamEvent("start", model=str(body.get("model") or request.model)
@@ -246,7 +262,6 @@ class OpenAICompatibleProvider:
                     on_event(StreamEvent("reasoning", text=reasoning))
                 on_event(StreamEvent("delta", text=text or ""))
                 usage = self._usage(body.get("usage")) if isinstance(body, dict) else None
-                finish = self._finish_reason(choice.get("finish_reason") if isinstance(choice, dict) else None)
                 if usage is not None:
                     on_event(StreamEvent("usage", usage=usage))
                 first_token_ms = int((time.monotonic() - started) * 1000)

@@ -31,6 +31,7 @@ export type RightAgentTab = "thinking" | "model";
 const props = defineProps<{
   activeTab: RightAgentTab;
   dark: boolean;
+  surfaceHex?: string;
   maxTabWidth?: number;
   agent: AgentChat;
   t: (key: MessageKey, params?: Readonly<Record<string, string | number>>) => string;
@@ -223,7 +224,7 @@ function retryHistoryAction(): void {
         :model-value="activeTab"
         :options="tabOptions"
         :dark="dark"
-        :surface-hex="dark ? '#13151b' : '#f1f3f8'"
+        :surface-hex="surfaceHex ?? (dark ? '#13151b' : '#f1f3f8')"
         :max-width="maxTabWidth"
         aria-label="Agent workspace panels"
         @update:model-value="(id) => emit('update:activeTab', id as RightAgentTab)"

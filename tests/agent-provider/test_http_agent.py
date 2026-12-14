@@ -352,6 +352,13 @@ class AgentHttpTest(unittest.TestCase):
         value = response.json["value"]
         self.assertTrue(value["supported"])
         self.assertEqual([item["id"] for item in value["models"]], ["fake-chat", "fake-mini"])
+        # Listing models must also work before the user types a model ID.
+        blank_model = self.server.client.post(AGENT_BASE + "/models", {
+            "kind": "local", "baseUrl": fake.base_url, "modelId": ""})
+        self.assertEqual(blank_model.status_code, 200, blank_model.text)
+        self.assertTrue(blank_model.json["value"]["supported"])
+        self.assertEqual([item["id"] for item in blank_model.json["value"]["models"]],
+                         ["fake-chat", "fake-mini"])
         after = self.server.client.get(AGENT_BASE + "/settings").json["value"]["profiles"]
         self.assertEqual(len(after), len(before), "listing models must not save a profile")
 
@@ -505,6 +512,9 @@ class AgentHttpTest(unittest.TestCase):
         self.assertEqual(providers["mock"]["kind"], "mock")
         self.assertTrue(providers["mock"]["verified"])
         self.assertFalse(providers["openai"]["verified"])
+        self.assertEqual(providers["gemini"]["defaultBaseUrl"],
+                         "https://generativelanguage.googleapis.com/v1beta/openai")
+        self.assertFalse(providers["gemini"]["verified"])
         self.assertIn("未", providers["openai"]["note"])
         self.assertIn("本轮只接入", value["capabilityNote"])
 

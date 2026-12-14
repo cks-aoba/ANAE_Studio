@@ -488,11 +488,14 @@ class SettingsStore:
 
     # -- unsaved candidate -------------------------------------------------
 
-    def candidate(self, body: Mapping[str, Any]) -> ResolvedProfile:
+    def candidate(self, body: Mapping[str, Any], *,
+                  require_model: bool = True) -> ResolvedProfile:
         """Validate an unsaved configuration for an explicit connection test.
 
         Never writes the settings file and never reuses a stored key for a
         different endpoint: the caller passes the key it wants tested.
+        ``require_model=False`` is used by ``POST /models`` so users can fetch
+        the model list before typing a model ID.
         """
 
         kind = body.get("kind")
@@ -507,7 +510,11 @@ class SettingsStore:
         else:
             base = canonical_base_url(body.get("baseUrl"))
             validate_target(kind, base)
-            model_id = _validate_model_id(body.get("modelId"))
+            raw_model = body.get("modelId")
+            if not require_model and (raw_model is None or (isinstance(raw_model, str) and raw_model.strip() == "")):
+                model_id = ""
+            else:
+                model_id = _validate_model_id(raw_model)
         raw_key = body.get("apiKey")
         secret = ""
         if raw_key is not None:

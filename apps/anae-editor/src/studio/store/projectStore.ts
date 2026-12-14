@@ -22,6 +22,14 @@ import {
   type SoundGraph,
   type UndoResult,
 } from "../../../../../packages/anae-api-client/src/index.ts";
+import {
+  decodePcm16Wav,
+  defaultExportFilename,
+  encodeMp3,
+  encodeOggOpus,
+  encodeWav,
+  type AudioExportOptions,
+} from "../../audio-export.ts";
 import { copyNodes, planPaste, type ClipboardSnapshot } from "../../clipboard.ts";
 import { connectionRemoveOperation } from "../../canvas-interaction.ts";
 import {
@@ -225,6 +233,7 @@ export interface StudioController {
   pasteClipboard(targetCenter: CanvasPoint): Promise<void>;
   applyParameter(): Promise<void>;
   commitNodeParameter(nodeId: string, parameterId: string, value: number): Promise<void>;
+  commitNodeParameters(nodeId: string, params: Readonly<Record<string, number>>): Promise<void>;
   undo(): Promise<void>;
   redo(): Promise<void>;
   importAudioFile(file: File): Promise<void>;
@@ -249,6 +258,7 @@ export interface StudioController {
   preview(durationSeconds?: number): Promise<void>;
   stopPreview(): void;
   exportWav(seconds?: number): Promise<void>;
+  exportAudio(options: AudioExportOptions): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -1529,24 +1539,31 @@ export function createStudioController(options: StudioControllerOptions): Studio
     emit();
   }
 
-  function setEditorParameter(nodeId: string, parameterId: string, value: number): void {
+  function setEditorParameters(nodeId: string, params: Readonly<Record<string, number>>): void {
     const editor = ephemeral.definitionEditor;
     if (editor === null) return;
+    const entries = Object.entries(params).filter(([, value]) => Number.isFinite(value));
+    if (entries.length === 0) return;
     const graph = editor.graph;
-    if (!Number.isFinite(value)) return;
+    const patch = Object.fromEntries(entries);
     setEditorGraph({
       ...graph,
       nodes: graph.nodes.map((node) =>
         node.id === nodeId
-          ? { ...node, parameters: { ...(node.parameters ?? {}), [parameterId]: value } }
+          ? { ...node, parameters: { ...(node.parameters ?? {}), ...patch } }
           : node,
       ),
     });
+    const [lastParamId, lastValue] = entries[entries.length - 1]!;
     ephemeral = {
       ...ephemeral,
-      status: t("status.action.paramSet", { nodeId, parameterId, value }),
+      status: t("status.action.paramSet", { nodeId, parameterId: lastParamId, value: lastValue }),
     };
     emit();
+  }
+
+  function setEditorParameter(nodeId: string, parameterId: string, value: number): void {
+    setEditorParameters(nodeId, { [parameterId]: value });
   }
 
   function addEditorSamplePlayer(assetId: string, position?: CanvasPoint): void {
@@ -2631,9 +2648,11 @@ export function createStudioController(options: StudioControllerOptions): Studio
         emit();
       });
     },
-    async commitNodeParameter(nodeId: string, parameterId: string, rawValue: number): Promise<void> {
+    async commitNodeParameters(nodeId: string, params: Readonly<Record<string, number>>): Promise<void> {
+      const entries = Object.entries(params);
+      if (entries.length === 0) return;
       if (editorState() !== null) {
-        setEditorParameter(nodeId, parameterId, rawValue);
+        setEditorParameters(nodeId, params);
         return;
       }
       await runAction(t("status.action.applyingParam"), async () => {
@@ -2646,24 +2665,46 @@ export function createStudioController(options: StudioControllerOptions): Studio
         if (node === null) throw new Error(t("error.noSelectedNode"));
         if (isNodeLocked(node)) return;
         const definition = moduleDefinitionFor(node);
-        const parameter: ParameterDefinition | null =
-          definition?.parameters.find((item) => item.id === parameterId) ?? null;
-        if (parameter === null) throw new Error(t("error.noEditableParam"));
 
-        if (!Number.isFinite(rawValue)) {
-          throw new Error(t("error.paramNotNumber", { paramId: parameter.id }));
+        const operations: GraphOperation[] = [];
+        let lastParam: ParameterDefinition | null = null;
+        let lastValue = 0;
+
+        for (const [parameterId, rawValue] of entries) {
+          const parameter: ParameterDefinition | null =
+            definition?.parameters.find((item) => item.id === parameterId) ?? null;
+          if (parameter === null) {
+            if (entries.length === 1) throw new Error(t("error.noEditableParam"));
+            continue;
+          }
+          if (!Number.isFinite(rawValue)) {
+            throw new Error(t("error.paramNotNumber", { paramId: parameter.id }));
+          }
+          const value = Math.min(parameter.maximum, Math.max(parameter.minimum, rawValue));
+          const previous = node.parameters[parameter.id] ?? parameter.default;
+          lastParam = parameter;
+          lastValue = value;
+          if (entries.length === 1 || Math.abs(value - previous) > 1e-9) {
+            operations.push({ type: "parameter.set", nodeId: node.id, parameterId: parameter.id, value });
+          }
         }
-        const value = Math.min(parameter.maximum, Math.max(parameter.minimum, rawValue));
+
+        if (lastParam === null) throw new Error(t("error.noEditableParam"));
 
         ephemeral = {
           ...ephemeral,
           selectedNodeId: node.id,
-          selectedParameterId: parameter.id,
-          paramInput: String(value),
+          selectedParameterId: lastParam.id,
+          paramInput: String(lastValue),
         };
 
+        if (operations.length === 0) {
+          emit();
+          return;
+        }
+
         const applied = await mutations.applyCommand(session, {
-          operations: [{ type: "parameter.set", nodeId: node.id, parameterId: parameter.id, value }],
+          operations,
           commandId: nextCommandId("parameter-set"),
           ...expectedRevisionBody(),
         });
@@ -2674,14 +2715,17 @@ export function createStudioController(options: StudioControllerOptions): Studio
           ...ephemeral,
           status: t("status.action.appliedParam", {
             nodeId: node.id,
-            paramId: parameter.id,
-            value,
-            unit: parameter.unit,
+            paramId: lastParam.id,
+            value: lastValue,
+            unit: lastParam.unit,
             rev: applied.revision.graphRevision,
           }),
         };
         emit();
       });
+    },
+    async commitNodeParameter(nodeId: string, parameterId: string, rawValue: number): Promise<void> {
+      await this.commitNodeParameters(nodeId, { [parameterId]: rawValue });
     },
     async undo(): Promise<void> {
       const editor = editorState();
@@ -3394,6 +3438,104 @@ export function createStudioController(options: StudioControllerOptions): Studio
             rev: rendered.revision.graphRevision,
             frames: rendered.frames,
             sha: sha256.slice(0, 12),
+          }),
+        };
+        emit();
+      }, { write: false });
+    },
+    async exportAudio(options: AudioExportOptions): Promise<void> {
+      await runAction(t("status.action.exporting"), async () => {
+        const session = authoritative.sessionId;
+        const current = authoritative.graph;
+        if (session === null) throw new Error(t("error.noSession"));
+        if (current === null) throw new Error(t("error.noGraph"));
+
+        const durationSeconds = Math.max(0.05, Math.min(60, Number(options.durationSeconds) || 5));
+        const sampleRate =
+          options.format === "wav"
+            ? options.sampleRate
+            : options.sampleRate === 44100
+              ? 44100
+              : 48000;
+        const channels = options.channels === 2 ? 2 : 1;
+
+        ephemeral = {
+          ...ephemeral,
+          status: t("status.action.renderingExport", {
+            duration: durationSeconds,
+            channels,
+          }),
+        };
+        emit();
+
+        const rendered = await client.renderWav(session, {
+          durationSeconds,
+          channels,
+          sampleRate,
+          blockFrames: 128,
+          seed: current.seed,
+          ...expectedRevisionBody(),
+        });
+
+        let sha256 = rendered.wavSha256;
+        try {
+          sha256 = await sha256Fn(rendered.wav);
+        } catch {
+          // Keep server hash when subtle crypto is unavailable.
+        }
+        const mismatchError =
+          sha256 !== rendered.wavSha256
+            ? t("error.shaMismatch", { local: sha256, remote: rendered.wavSha256 })
+            : null;
+
+        let outBlob: Blob;
+        if (options.format === "wav" && options.wavBitDepth === 16) {
+          outBlob = rendered.wav;
+        } else {
+          const decoded = decodePcm16Wav(await rendered.wav.arrayBuffer());
+          if (options.format === "wav") {
+            outBlob = encodeWav(decoded.channels, decoded.sampleRate, options.wavBitDepth);
+          } else if (options.format === "mp3") {
+            const mp3Rate = decoded.sampleRate === 44100 ? 44100 : 48000;
+            outBlob = await encodeMp3(decoded.channels, mp3Rate, options.mp3Bitrate);
+          } else {
+            try {
+              outBlob = await encodeOggOpus(decoded.channels, decoded.sampleRate, options.oggBitrate);
+            } catch (err) {
+              if (err instanceof Error && err.message === "OGG_UNSUPPORTED") {
+                throw new Error(t("modal.export.oggUnsupported"));
+              }
+              throw err;
+            }
+          }
+        }
+
+        const rawName = (options.filename ?? "").trim();
+        const fallbackName = defaultExportFilename(
+          current.graphId,
+          rendered.revision.graphRevision,
+          options.format,
+        );
+        const ext = `.${options.format}`;
+        const finalName =
+          rawName === ""
+            ? fallbackName
+            : rawName.toLowerCase().endsWith(ext)
+              ? rawName
+              : `${rawName}${ext}`;
+
+        downloadFn?.(outBlob, finalName);
+        await refreshEvents();
+
+        ephemeral = {
+          ...ephemeral,
+          lastWavSha: sha256,
+          error: mismatchError,
+          status: t("status.action.exportedFormat", {
+            format: options.format.toUpperCase(),
+            filename: finalName,
+            sampleRate,
+            channels,
           }),
         };
         emit();

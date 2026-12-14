@@ -105,20 +105,28 @@ function prefersReducedMotion(): boolean {
 function measureTrigger(): void {
   const anchor = anchorRef.value;
   if (anchor === null) return;
-  const rect = anchor.getBoundingClientRect();
-  if (rect.width > 0 && rect.height > 0) {
-    triggerW.value = Math.round(rect.width);
-    triggerH.value = Math.round(rect.height);
+  const w = anchor.offsetWidth;
+  const h = anchor.offsetHeight;
+  if (w > 0 && h > 0) {
+    triggerW.value = Math.round(w);
+    triggerH.value = Math.round(h);
+  } else {
+    const rect = anchor.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      triggerW.value = Math.round(rect.width);
+      triggerH.value = Math.round(rect.height);
+    }
   }
 }
 
 function measureMenu(): void {
   const mirror = menuMeasureRef.value;
   if (mirror === null) return;
-  const rect = mirror.getBoundingClientRect();
+  const w = mirror.offsetWidth || mirror.getBoundingClientRect().width;
+  const h = mirror.offsetHeight || mirror.getBoundingClientRect().height;
   const minW = props.fullWidth ? triggerW.value : Math.max(props.minWidth, triggerW.value);
-  menuW.value = Math.max(minW, Math.ceil(rect.width));
-  menuH.value = Math.min(props.maxHeight, Math.max(triggerH.value + 16, Math.ceil(rect.height)));
+  menuW.value = Math.max(minW, Math.ceil(w));
+  menuH.value = Math.min(props.maxHeight, Math.max(triggerH.value + 16, Math.ceil(h)));
 }
 
 function cancelMorphLoop(): void {

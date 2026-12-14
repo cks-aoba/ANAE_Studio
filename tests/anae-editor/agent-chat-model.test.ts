@@ -226,7 +226,7 @@ test("every public agent error code has a translated message in all locales", ()
   for (const code of codes) {
     const key = agentErrorKey(code);
     assert.ok(key !== null, `no key for ${code}`);
-    for (const locale of ["zh-CN", "en-US", "ja-JP"] as const) {
+    for (const locale of ["zh-CN", "zh-TW", "en-US", "ja-JP"] as const) {
       const text = translate(locale, key);
       assert.equal(typeof text, "string");
       assert.ok(text.length > 0, `${locale}/${code} is empty`);

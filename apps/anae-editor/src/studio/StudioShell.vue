@@ -10,7 +10,8 @@ import type {
 } from "../fx/glass/LiquidActionButton.vue";
 import LiquidGlassMenu, { type LiquidMenuItem } from "../fx/glass/LiquidGlassMenu.vue";
 import LiquidGlassTabs, { type LiquidGlassTabOption } from "../fx/glass/LiquidGlassTabs.vue";
-import { SUPPORTED_LOCALES, type Locale } from "../i18n/index.ts";
+import type { AudioExportOptions } from "../audio-export.ts";
+import { SUPPORTED_LOCALES, type Locale, type MessageKey } from "../i18n/index.ts";
 import type { SaveResult } from "../../../../packages/anae-api-client/src/index.ts";
 import AgentRightPanel, { type RightAgentTab } from "../panels/AgentRightPanel.vue";
 import EventsPanel from "../panels/EventsPanel.vue";
@@ -36,6 +37,7 @@ import {
 } from "./layout/dockResize.ts";
 import { COMBINED_PROJECT_PATH, PLAIN_PROJECT_PATH } from "./store/projectStore.ts";
 import { useStudio } from "./store/useStudio.ts";
+import { isStudioTheme, STUDIO_THEMES, type StudioTheme } from "./theme.ts";
 
 type LeftTab = "modules" | "layers" | "subgraphs" | "samples";
 type BottomTab = "events" | "monitor" | "timeline";
@@ -107,12 +109,15 @@ function togglePreview() {
 const {
   snapshot,
   theme,
+  isDark,
+  themeMeta,
+  uiScale,
   t,
   moduleLabel,
   moduleDefinitionFor,
   setLocale,
   setTheme,
-  toggleTheme,
+  setUiScale,
   setStatusNote,
   selectNode,
   setSelection,
@@ -156,9 +161,10 @@ const {
   copySelectedNodes,
   pasteClipboard,
   commitNodeParameter,
+  commitNodeParameters,
   undoLastCommand,
   redoLastCommand,
-  exportProject,
+  exportAudio,
 } = studio;
 
 /* ── Recent Projects & Persisted Agent Model Settings ── */
@@ -362,11 +368,40 @@ const exportMenuItems = computed<readonly LiquidMenuItem[]>(() => [
 
 function onExportMenuSelect(itemId: string): void {
   if (itemId === "wav") {
-    exportProject(seconds.value);
+    activeModal.value = "exportAudio";
   } else if (itemId === "daw") {
     setStatusNote(t("status.action.exportSoon", { target: t("topbar.export.daw") }));
   } else if (itemId === "runtime") {
     setStatusNote(t("status.action.exportSoon", { target: t("topbar.export.runtime") }));
+  }
+}
+
+function handleExportAudioFromModal(options: AudioExportOptions): void {
+  void exportAudio(options);
+}
+
+const graphIsStereo = computed(() => {
+  const nodes = snapshot.value.authoritative.graph?.nodes ?? [];
+  return nodes.some((node) => node.moduleId === "anae.pan" || node.moduleId === "anae.reverb");
+});
+
+const THEME_LABEL_KEYS: Readonly<Record<StudioTheme, MessageKey>> = {
+  light: "topbar.themeLight",
+  dark: "topbar.themeDark",
+  synth: "topbar.themeSynth",
+};
+
+const themeMenuItems = computed<readonly LiquidMenuItem[]>(() =>
+  STUDIO_THEMES.map((item) => ({
+    id: item.id,
+    label: t(THEME_LABEL_KEYS[item.id]),
+    active: item.id === theme.value,
+  })),
+);
+
+function onThemeMenuSelect(itemId: string): void {
+  if (isStudioTheme(itemId)) {
+    setTheme(itemId);
   }
 }
 
@@ -383,7 +418,7 @@ const languageMenuItems = computed<readonly LiquidMenuItem[]>(() =>
 );
 
 function onLanguageSelect(itemId: string): void {
-  if (itemId === "zh-CN" || itemId === "ja-JP" || itemId === "en-US") {
+  if (itemId === "zh-CN" || itemId === "zh-TW" || itemId === "ja-JP" || itemId === "en-US") {
     setLocale(itemId as Locale);
   }
 }
@@ -448,10 +483,18 @@ function onCanvasModeChange(mode: CanvasViewMode): void {
 /* ── Resizable Docks (Clamped to Baseline Minimums: Left >= 248, Right >= 316, Bottom >= 190) ── */
 type ActiveResizer = "left" | "right" | "bottom" | null;
 
+function effectiveViewport(): { readonly width: number; readonly height: number } {
+  if (typeof window === "undefined") return { width: 1440, height: 900 };
+  const scale = uiScale.value || 1;
+  return {
+    width: Math.round(window.innerWidth / scale),
+    height: Math.round(window.innerHeight / scale),
+  };
+}
+
 const dockSizes = ref<DockLayoutSizes>(
   (() => {
-    const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
-    const vh = typeof window !== "undefined" ? window.innerHeight : 900;
+    const { width: vw, height: vh } = effectiveViewport();
     try {
       const raw = window.localStorage.getItem(LAYOUT_SIZES_STORAGE_KEY);
       if (raw) {
@@ -461,7 +504,7 @@ const dockSizes = ref<DockLayoutSizes>(
     } catch {
       // Ignore storage errors.
     }
-    return defaultDockLayoutSizes();
+    return clampAllDockSizes(defaultDockLayoutSizes(), vw, vh);
   })(),
 );
 
@@ -502,18 +545,18 @@ function startDockResize(axis: Exclude<ActiveResizer, null>, event: PointerEvent
 
 function moveDockResize(event: PointerEvent): void {
   if (resizeDrag === null || event.pointerId !== resizeDrag.pointerId) return;
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  const scale = uiScale.value || 1;
+  const { width: vw, height: vh } = effectiveViewport();
   if (resizeDrag.axis === "left") {
-    const delta = event.clientX - resizeDrag.startCoord;
+    const delta = (event.clientX - resizeDrag.startCoord) / scale;
     const nextLeft = clampLeftDockWidth(resizeDrag.startSize + delta, vw, dockSizes.value.rightWidth);
     dockSizes.value = { ...dockSizes.value, leftWidth: nextLeft };
   } else if (resizeDrag.axis === "right") {
-    const delta = resizeDrag.startCoord - event.clientX;
+    const delta = (resizeDrag.startCoord - event.clientX) / scale;
     const nextRight = clampRightDockWidth(resizeDrag.startSize + delta, vw, dockSizes.value.leftWidth);
     dockSizes.value = { ...dockSizes.value, rightWidth: nextRight };
   } else {
-    const delta = resizeDrag.startCoord - event.clientY;
+    const delta = (resizeDrag.startCoord - event.clientY) / scale;
     const nextBottom = clampBottomDockHeight(resizeDrag.startSize + delta, vh);
     dockSizes.value = { ...dockSizes.value, bottomHeight: nextBottom };
   }
@@ -542,8 +585,13 @@ function resetDockSize(axis: Exclude<ActiveResizer, null>): void {
 }
 
 function onWindowResize(): void {
-  dockSizes.value = clampAllDockSizes(dockSizes.value, window.innerWidth, window.innerHeight);
+  const { width: vw, height: vh } = effectiveViewport();
+  dockSizes.value = clampAllDockSizes(dockSizes.value, vw, vh);
 }
+
+watch(uiScale, () => {
+  onWindowResize();
+});
 
 const mainGridStyle = computed(() => ({
   gridTemplateColumns: `${dockSizes.value.leftWidth}px minmax(0, 1fr) ${dockSizes.value.rightWidth}px`,
@@ -708,28 +756,39 @@ function onBottomTabSelect(id: string): void {
         />
       </div>
 
-      <!-- Independent Utility Controls: Theme Toggle + Globe Language Liquid Glass Dropdown -->
+      <!-- Independent Utility Controls: Theme Picker + Globe Language Liquid Glass Dropdown -->
       <div class="topbar-right">
-        <button id="theme-toggle" type="button" class="util-btn" @click="toggleTheme">
-          <svg v-if="theme === 'light'" class="util-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4" />
-            <path
-              d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"
-              stroke="currentColor"
-              stroke-width="1.35"
-              stroke-linecap="round"
-            />
-          </svg>
-          <svg v-else class="util-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M12.9 10.2A5.2 5.2 0 0 1 5.8 3.1a5.3 5.3 0 1 0 7.1 7.1Z"
-              stroke="currentColor"
-              stroke-width="1.4"
-              stroke-linejoin="round"
-            />
-          </svg>
-          <span>{{ theme === "dark" ? t("topbar.themeDark") : t("topbar.themeLight") }}</span>
-        </button>
+        <LiquidGlassMenu
+          variant="dropdown"
+          trigger-style="pill"
+          align="right"
+          trigger-id="theme-toggle"
+          :min-width="156"
+          :label="t(THEME_LABEL_KEYS[theme])"
+          :aria-label="t('topbar.themeAria')"
+          :items="themeMenuItems"
+          @select="onThemeMenuSelect"
+        >
+          <template #icon>
+            <svg v-if="!isDark" class="util-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4" />
+              <path
+                d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"
+                stroke="currentColor"
+                stroke-width="1.35"
+                stroke-linecap="round"
+              />
+            </svg>
+            <svg v-else class="util-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M12.9 10.2A5.2 5.2 0 0 1 5.8 3.1a5.3 5.3 0 1 0 7.1 7.1Z"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </template>
+        </LiquidGlassMenu>
 
         <LiquidGlassMenu
           variant="dropdown"
@@ -748,6 +807,24 @@ function onBottomTabSelect(id: string): void {
             </svg>
           </template>
         </LiquidGlassMenu>
+
+        <a
+          id="topbar-github"
+          href="https://github.com/cks-aoba/ANAE_Studio"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="topbar-github-link"
+          title="GitHub · ANAE Studio"
+          aria-label="GitHub · ANAE Studio"
+        >
+          <svg class="github-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path
+              fill-rule="evenodd"
+              clip-rule="evenodd"
+              d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
+            />
+          </svg>
+        </a>
       </div>
     </header>
 
@@ -769,8 +846,8 @@ function onBottomTabSelect(id: string): void {
             compact
             :model-value="leftTab"
             :options="leftTabOptions"
-            :dark="theme === 'dark'"
-            :surface-hex="theme === 'dark' ? '#13151b' : '#f1f3f8'"
+            :dark="isDark"
+            :surface-hex="themeMeta.barSurfaceHex"
             :max-width="dockSizes.leftWidth - 20"
             aria-label="Left workspace panels"
             @update:model-value="(id) => (leftTab = id as LeftTab)"
@@ -856,7 +933,7 @@ function onBottomTabSelect(id: string): void {
           :has-clipboard="snapshot.ephemeral.hasClipboard"
           :busy="snapshot.ephemeral.busy"
           :playing="transport?.playing ?? false"
-          :dark="theme === 'dark'"
+          :dark="isDark"
           :canvas-mode="canvasMode"
           :show-agent-bar="agentMode !== 'manual'"
           :script-view-source="scriptViewSource"
@@ -874,6 +951,7 @@ function onBottomTabSelect(id: string): void {
           @clear-selection="clearSelection"
           @update-positions="updateLocalPositions"
           @commit-parameter="commitNodeParameter"
+          @commit-parameters="commitNodeParameters"
           @delete-nodes="deleteNodes"
           @select-connection="selectConnection"
           @delete-connection="deleteConnection"
@@ -895,7 +973,8 @@ function onBottomTabSelect(id: string): void {
       <!-- Zone 4: Right Dock (2 Tabs: Agent Chat | Model Settings) -->
       <AgentRightPanel
         :active-tab="rightTab"
-        :dark="theme === 'dark'"
+        :dark="isDark"
+        :surface-hex="themeMeta.barSurfaceHex"
         :max-tab-width="dockSizes.rightWidth - 20"
         :agent="agent"
         :t="t"
@@ -961,13 +1040,13 @@ function onBottomTabSelect(id: string): void {
           compact
           :model-value="bottomTab"
           :options="bottomTabOptions"
-          :dark="theme === 'dark'"
-          :surface-hex="theme === 'dark' ? '#13151b' : '#f1f3f8'"
+          :dark="isDark"
+          :surface-hex="themeMeta.barSurfaceHex"
           aria-label="Bottom diagnostic and audio panels"
           @update:model-value="onBottomTabSelect"
         />
 
-        <TransportStrip ref="transport" :seconds="seconds" :player="previewPlayer" :dark="theme === 'dark'" :t="t" @toggle="togglePreview" @stop="stopPlayback" @duration="changeDuration" />
+        <TransportStrip ref="transport" :seconds="seconds" :player="previewPlayer" :dark="isDark" :t="t" @toggle="togglePreview" @stop="stopPlayback" @duration="changeDuration" />
         <button type="button" class="btn-collapse" @click="bottomExpanded = !bottomExpanded">
           {{ bottomExpanded ? t("dock.bottom.collapse") : t("dock.bottom.expand") }}
         </button>
@@ -982,7 +1061,7 @@ function onBottomTabSelect(id: string): void {
         />
         <MonitorPanel
           v-else-if="bottomTab === 'monitor'"
-          :player="previewPlayer" :playing="transport?.playing ?? false" :dark="theme === 'dark'"
+          :player="previewPlayer" :playing="transport?.playing ?? false" :dark="isDark"
           :wav="snapshot.monitor.wav"
           :sha256="snapshot.monitor.sha256"
           :frames="snapshot.monitor.frames"
@@ -1041,21 +1120,29 @@ function onBottomTabSelect(id: string): void {
       <span v-else id="error" class="status-error-empty"></span>
     </footer>
 
-    <!-- Studio Modals (Open / Save As / Preferences / Plugins / About) -->
+    <!-- Studio Modals (Open / Save As / Export Audio / Preferences / Plugins / About) -->
     <StudioModals
       :kind="activeModal"
       :recent-paths="recentPaths"
       :current-path="snapshot.authoritative.projectPath"
+      :graph-id="snapshot.authoritative.graph?.graphId ?? 'anae-studio'"
+      :graph-revision="snapshot.authoritative.revision?.graphRevision ?? null"
+      :default-duration-seconds="seconds"
+      :default-stereo="graphIsStereo"
+      :busy="snapshot.ephemeral.busy"
       :module-count="snapshot.authoritative.modules.length"
       :theme="theme"
+      :ui-scale="uiScale"
       :locale="snapshot.locale"
       :t="t"
       @close="activeModal = null"
       @open-path="handleOpenPathFromModal"
       @save-as="handleSaveAsFromModal"
       @set-theme="setTheme"
+      @set-ui-scale="setUiScale"
       @set-locale="setLocale"
       @open-model-settings="openModelSettingsFromModal"
+      @export-audio="handleExportAudioFromModal"
     />
 
     <!-- Hidden browser audio element managed exclusively by PreviewController -->
@@ -1067,9 +1154,8 @@ function onBottomTabSelect(id: string): void {
 .studio-shell {
   display: flex;
   flex-direction: column;
-  width: 100vw;
-  height: 100vh;
-  height: 100dvh;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
   background: var(--anae-bg-app);
   color: var(--anae-text-primary);
@@ -1198,6 +1284,43 @@ function onBottomTabSelect(id: string): void {
   height: 14px;
   flex-shrink: 0;
   opacity: 0.85;
+}
+
+.topbar-github-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--anae-radius-pill);
+  border: 1px solid var(--anae-border-subtle);
+  background: var(--anae-bg-control);
+  color: var(--anae-text-secondary);
+  text-decoration: none;
+  flex-shrink: 0;
+  box-shadow: var(--anae-glass-rim-subtle);
+  transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.topbar-github-link:visited {
+  color: var(--anae-text-secondary);
+}
+
+.topbar-github-link:hover {
+  color: var(--anae-text-primary);
+  background: var(--anae-bg-control-hover);
+  border-color: color-mix(in srgb, var(--anae-accent-primary) 42%, var(--anae-glass-pill-border));
+  box-shadow: var(--anae-glass-rim-top), 0 0 0 2px var(--anae-accent-primary-soft);
+}
+
+.topbar-github-link:active {
+  transform: scale(0.95);
+}
+
+.github-icon {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
 .topbar-cluster > .btn-play {
