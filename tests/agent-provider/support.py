@@ -72,6 +72,10 @@ def closed_port() -> int:
 TASK_MARKERS = {
     "sound-plan": "ANAE-TASK:sound-plan",
     "sound-program": "ANAE-TASK:sound-program",
+    # M3-05 iterative editing: separate markers so a scripted edit plan and an
+    # edit operation batch never depend on call order.
+    "sound-edit-plan": "ANAE-TASK:sound-edit-plan",
+    "sound-edit-program": "ANAE-TASK:sound-edit-program",
 }
 
 
@@ -253,6 +257,11 @@ class FakeModelServer:
         # depends on call order alone.
         self.plans: List[str] = []
         self.plan_content: Optional[str] = None
+        # M3-05: the local-edit planning call and the edit generation call.
+        self.edit_plans: List[str] = []
+        self.edit_plan_content: Optional[str] = None
+        self.edit_contents: List[str] = []
+        self.edit_content: Optional[str] = None
         self.usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
         self.redirect_target: Optional[str] = None
         self.stream_pieces = ["Hello", " from", " the", " fake", " model."]
@@ -304,6 +313,19 @@ class FakeModelServer:
                 # node ids still matches the plan's structure.
                 upcoming = list(self.contents) or [self.content]
                 return derive_plan_reply(upcoming)
+            if task == "sound-edit-plan":
+                if self.edit_plans:
+                    return self.edit_plans.pop(0)
+                if self.edit_plan_content is not None:
+                    return self.edit_plan_content
+                raise AssertionError(
+                    "no edit plan scripted: set fake.edit_plans or edit_plan_content")
+            if task == "sound-edit-program":
+                if self.edit_contents:
+                    return self.edit_contents.pop(0)
+                if self.edit_content is not None:
+                    return self.edit_content
+                return self.content
             if self.contents:
                 return self.contents.pop(0)
             return self.content

@@ -34,6 +34,12 @@ MAX_CODE_BYTES = 128 * 1024
 ALLOWED_OPERATIONS = ("node.add", "connection.add", "parameter.set",
                       "envelope.set", "timeline.add", "output.set")
 
+#: M3-05 additive: iterative edits may remove structures the user explicitly asks
+#: to remove. These two operations are accepted in **edit mode only**; the
+#: creation pipeline keeps the original six-operation whitelist.
+REMOVAL_OPERATIONS = ("node.remove", "connection.remove")
+EDIT_OPERATIONS = ALLOWED_OPERATIONS + REMOVAL_OPERATIONS
+
 #: Kept for the M3-02 contract text and for tests that assert the original four
 #: operation shapes; the whitelist above is the authoritative list.
 LEGACY_OPERATIONS = ("node.add", "connection.add", "parameter.set", "output.set")
@@ -215,7 +221,8 @@ def _strip_fence(text: str) -> str:
     return stripped.strip()
 
 
-def parse_envelope(text: str) -> Tuple[str, List[dict]]:
+def parse_envelope(text: str,
+                   allowed: Optional[Sequence[str]] = None) -> Tuple[str, List[dict]]:
     """Parse and shape-check the model's JSON reply. Unknown operations reject all."""
 
     if not isinstance(text, str) or text.strip() == "":
@@ -241,21 +248,20 @@ def parse_envelope(text: str) -> Tuple[str, List[dict]]:
         raise ProgrammingError(
             "DRAFT_OVER_BUDGET",
             f"模型给出 {len(raw_operations)} 条操作，超过单轮上限 {MAX_OPERATIONS} 条。")
+    whitelist = tuple(allowed) if allowed is not None else ALLOWED_OPERATIONS
     operations: List[dict] = []
     for index, item in enumerate(raw_operations):
         if not isinstance(item, Mapping):
             raise ProgrammingError("DRAFT_INVALID", f"第 {index + 1} 条操作不是对象。")
         kind = item.get("type")
-        if kind not in ALLOWED_OPERATIONS:
+        if kind not in whitelist:
             raise ProgrammingError(
                 "DRAFT_INVALID",
                 f"第 {index + 1} 条操作类型 {kind!r} 不在允许列表中。",
                 diagnostics=[{"severity": "error", "operationIndex": index + 1,
                               "operationType": str(kind),
                               "message": f"未知操作 {kind!r}",
-                              "suggestion": "只使用 node.add / connection.add / "
-                                            "parameter.set / envelope.set / "
-                                            "timeline.add / output.set。"}])
+                              "suggestion": "只使用以下操作：" + " / ".join(whitelist) + "。"}])
         operations.append(dict(item))
     return summary, operations
 
@@ -316,6 +322,14 @@ def _number(value: Any) -> Optional[float]:
     return float(value)
 
 
+def _connection_touches(connection: Mapping[str, Any], node_id: str) -> bool:
+    for side in ("from", "to"):
+        port = connection.get(side)
+        if isinstance(port, Mapping) and port.get("nodeId") == node_id:
+            return True
+    return False
+
+
 def _diagnostic(*, operation_index: int, operation_type: str, code: str,
                 message: str, suggestion: str, node_id: Optional[str] = None,
                 parameter_id: Optional[str] = None, value: Any = None,
@@ -343,14 +357,21 @@ def _diagnostic(*, operation_index: int, operation_type: str, code: str,
 
 def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
                         graph: Mapping[str, Any],
-                        operations: Sequence[Mapping[str, Any]]) -> List[dict]:
+                        operations: Sequence[Mapping[str, Any]], *,
+                        allowed: Optional[Sequence[str]] = None,
+                        enforce_locks: bool = False) -> List[dict]:
     """Validate every operation against the real catalog before the SDK run.
 
     Returns structured diagnostics with the node, the wrong value, the allowed
     range/unit and a concrete suggestion. An empty list means the batch may be
     handed to the SDK (which validates the full graph again).
+
+    ``allowed`` defaults to the M3-02 creation whitelist; the M3-05 edit pipeline
+    passes :data:`EDIT_OPERATIONS` (adds ``node.remove`` / ``connection.remove``)
+    and ``enforce_locks=True`` so locked content is refused before execution.
     """
 
+    whitelist = tuple(allowed) if allowed is not None else ALLOWED_OPERATIONS
     modules: Dict[str, Mapping[str, Any]] = {}
     for entry in catalog:
         if isinstance(entry, Mapping):
@@ -364,12 +385,52 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
                 "moduleId": node.get("moduleId"),
                 "moduleVersion": node.get("moduleVersion"),
                 "parameters": dict(node.get("parameters") or {}),
+                "layerId": node.get("layerId"),
+                "locked": bool(node.get("locked")),
             }
     connection_ids = {str(item.get("id")) for item in graph.get("connections") or []
                       if isinstance(item, Mapping)}
+    connection_map: Dict[str, Mapping[str, Any]] = {
+        str(item.get("id")): item for item in graph.get("connections") or []
+        if isinstance(item, Mapping)}
     diagnostics: List[dict] = []
     seen_nodes = set(nodes)
     seen_connections = set(connection_ids)
+    layer_locks = {str(layer.get("id")): bool(layer.get("locked"))
+                   for layer in graph.get("layers") or [] if isinstance(layer, Mapping)}
+
+    def locked_node(node_id: str) -> bool:
+        node = nodes.get(node_id)
+        if node is None:
+            return False
+        return bool(node.get("locked")) or bool(
+            layer_locks.get(str(node.get("layerId") or "main")))
+
+    # node.remove / connection.remove declared in this batch (edit mode only):
+    # a node may only be removed together with its incident connections and no
+    # timeline/output references left dangling.
+    scheduled_node_removals = {
+        str(operation.get("nodeId")) for operation in operations
+        if isinstance(operation, Mapping) and operation.get("type") == "node.remove"
+        and isinstance(operation.get("nodeId"), str)}
+    scheduled_connection_removals = {
+        str(operation.get("connectionId")) for operation in operations
+        if isinstance(operation, Mapping) and operation.get("type") == "connection.remove"
+        and isinstance(operation.get("connectionId"), str)}
+    graph_output = graph.get("output")
+    output_node_id = str(graph_output.get("nodeId")) if isinstance(graph_output, Mapping) else None
+    batch_sets_output = any(
+        isinstance(operation, Mapping) and operation.get("type") == "output.set"
+        for operation in operations)
+    timeline_targets: Dict[str, List[str]] = {}
+    for event in graph.get("timeline") or []:
+        if not isinstance(event, Mapping):
+            continue
+        target = event.get("target")
+        target_node = (target.get("nodeId") if isinstance(target, Mapping)
+                       else event.get("nodeId"))
+        if isinstance(target_node, str):
+            timeline_targets.setdefault(target_node, []).append(str(event.get("id")))
 
     def module_for(node_id: str) -> Optional[Mapping[str, Any]]:
         node = nodes.get(node_id)
@@ -385,12 +446,51 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
 
     for index, operation in enumerate(operations):
         kind = operation.get("type") if isinstance(operation, Mapping) else None
-        if kind not in ALLOWED_OPERATIONS:
+        if kind not in whitelist:
             diagnostics.append(_diagnostic(
                 operation_index=index + 1, operation_type=str(kind), code="UNKNOWN_OPERATION",
                 message=f"不支持的操作类型 {kind!r}。",
-                suggestion="使用白名单中的四类操作。", repairable=False))
+                suggestion="使用白名单中的操作：" + " / ".join(whitelist) + "。",
+                repairable=False))
             continue
+        if enforce_locks:
+            touched: List[str] = []
+            if kind in ("parameter.set", "envelope.set", "node.remove"):
+                if isinstance(operation.get("nodeId"), str):
+                    touched.append(operation["nodeId"])
+            elif kind == "connection.add":
+                connection = operation.get("connection") or {}
+                for side in ("from", "to"):
+                    port = connection.get(side) if isinstance(connection, Mapping) else None
+                    if isinstance(port, Mapping) and isinstance(port.get("nodeId"), str):
+                        touched.append(port["nodeId"])
+            elif kind == "connection.remove":
+                target_connection = connection_map.get(str(operation.get("connectionId")))
+                if target_connection is not None:
+                    for side in ("from", "to"):
+                        port = target_connection.get(side) or {}
+                        if isinstance(port.get("nodeId"), str):
+                            touched.append(port["nodeId"])
+            elif kind == "output.set":
+                output = operation.get("output")
+                if isinstance(output, Mapping) and isinstance(output.get("nodeId"), str):
+                    touched.append(output["nodeId"])
+            elif kind == "timeline.add":
+                event = operation.get("event") or {}
+                target = event.get("target") if isinstance(event, Mapping) else None
+                target_node = (target.get("nodeId") if isinstance(target, Mapping)
+                               else event.get("nodeId") if isinstance(event, Mapping) else None)
+                if isinstance(target_node, str):
+                    touched.append(target_node)
+            for node_id in touched:
+                if locked_node(node_id):
+                    diagnostics.append(_diagnostic(
+                        operation_index=index + 1, operation_type=kind,
+                        code="LOCKED_SCOPE", node_id=node_id,
+                        message=f"节点 {node_id} 或它所在的层已锁定，不能通过 {kind} 修改。",
+                        suggestion="锁定内容保持不变；选择未锁定的目标，或先由用户解锁。",
+                        repairable=False))
+                    break
         if kind == "node.add":
             node = operation.get("node")
             if not isinstance(node, Mapping):
@@ -467,7 +567,8 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
                                 f"[{minimum}, {maximum}] {spec.get('unit', '')}。",
                         suggestion=f"改为 {minimum}–{maximum} 之间；默认值 {spec.get('default')}。"))
             nodes[node_id] = {"moduleId": module_id, "moduleVersion": module_version,
-                              "parameters": dict(parameters)}
+                              "parameters": dict(parameters),
+                              "layerId": layer_id, "locked": False}
             seen_nodes.add(node_id)
         elif kind == "parameter.set":
             node_id = operation.get("nodeId")
@@ -486,7 +587,8 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
                 valid = [str(item.get("id")) for item in module.get("parameters", [])
                          if isinstance(item, Mapping)]
                 diagnostics.append(_diagnostic(
-                    operation_index=index + 1, operation_type=kind, node_id=node_id,
+                    operation_index=index + 1, operation_type=kind,
+                    code="UNKNOWN_PARAMETER", node_id=node_id,
                     parameter_id=str(parameter_id), value=operation.get("value"),
                     message=f"节点 {node_id} 的模块没有参数 {parameter_id}。",
                     suggestion=f"可用参数：{', '.join(valid) or '（无）'}。"))
@@ -497,7 +599,8 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
             maximum = spec.get("maximum")
             if number is None:
                 diagnostics.append(_diagnostic(
-                    operation_index=index + 1, operation_type=kind, node_id=node_id,
+                    operation_index=index + 1, operation_type=kind,
+                    code="INVALID_VALUE", node_id=node_id,
                     parameter_id=str(parameter_id), value=raw_value,
                     minimum=minimum, maximum=maximum, unit=str(spec.get("unit", "")),
                     message=f"{parameter_id} 的值必须是数字。",
@@ -505,7 +608,8 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
             elif (isinstance(minimum, (int, float)) and number < float(minimum)) or (
                     isinstance(maximum, (int, float)) and number > float(maximum)):
                 diagnostics.append(_diagnostic(
-                    operation_index=index + 1, operation_type=kind, node_id=node_id,
+                    operation_index=index + 1, operation_type=kind,
+                    code="OUT_OF_RANGE", node_id=node_id,
                     parameter_id=str(parameter_id), value=raw_value,
                     minimum=minimum, maximum=maximum, unit=str(spec.get("unit", "")),
                     message=f"{parameter_id}={raw_value} 超出允许范围 "
@@ -529,14 +633,16 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
                 valid = [str(item.get("id")) for item in module.get("parameters", [])
                          if isinstance(item, Mapping)]
                 diagnostics.append(_diagnostic(
-                    operation_index=index + 1, operation_type=kind, node_id=node_id,
+                    operation_index=index + 1, operation_type=kind,
+                    code="UNKNOWN_PARAMETER", node_id=node_id,
                     parameter_id=str(parameter_id), value=None,
                     message=f"节点 {node_id} 的模块没有参数 {parameter_id}。",
                     suggestion=f"可用参数：{', '.join(valid) or '（无）'}。"))
                 continue
             if spec.get("automatable") is not True:
                 diagnostics.append(_diagnostic(
-                    operation_index=index + 1, operation_type=kind, node_id=node_id,
+                    operation_index=index + 1, operation_type=kind,
+                    code="NOT_AUTOMATABLE", node_id=node_id,
                     parameter_id=str(parameter_id), value=None,
                     message=f"参数 {parameter_id} 不支持包络自动化。",
                     suggestion="选择 automatable 为 true 的参数，或改用 parameter.set。",
@@ -592,7 +698,8 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
                 if (isinstance(minimum, (int, float)) and level < float(minimum)) or (
                         isinstance(maximum, (int, float)) and level > float(maximum)):
                     diagnostics.append(_diagnostic(
-                        operation_index=index + 1, operation_type=kind, node_id=node_id,
+                        operation_index=index + 1, operation_type=kind,
+                        code="OUT_OF_RANGE", node_id=node_id,
                         parameter_id=str(parameter_id), value=level,
                         minimum=minimum, maximum=maximum,
                         unit=str(spec.get("unit", "")),
@@ -762,6 +869,53 @@ def validate_operations(session: Any, catalog: Sequence[Mapping[str, Any]],
                     node_id=node_id, value=output.get("portId"),
                     message=f"节点 {node_id} 没有输出端口 {output.get('portId')}。",
                     suggestion=f"可用输出端口：{', '.join(sorted(outputs)) or '（无）'}。"))
+        elif kind == "node.remove":
+            node_id = operation.get("nodeId")
+            if not isinstance(node_id, str) or node_id not in nodes:
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind, code="UNKNOWN_NODE",
+                    node_id=str(node_id),
+                    message=f"要删除的节点 {node_id} 不在当前工程中。",
+                    suggestion="只删除当前工程中真实存在、且在编辑计划中声明的节点。"))
+                continue
+            incident = [connection_id for connection_id, connection in connection_map.items()
+                        if connection_id not in scheduled_connection_removals
+                        and _connection_touches(connection, node_id)]
+            if incident:
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind, code="NODE_IN_USE",
+                    node_id=node_id,
+                    message=f"节点 {node_id} 仍被连线 {', '.join(sorted(incident))} 引用，不能直接删除。",
+                    suggestion="先用 connection.remove 删除这些连线，再 node.remove。"))
+            if timeline_targets.get(node_id):
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind, code="NODE_IN_USE",
+                    node_id=node_id,
+                    message=f"节点 {node_id} 仍被时间线事件 {', '.join(timeline_targets[node_id])} 引用。",
+                    suggestion="局部编辑不支持删除时间线事件；保留该节点，或改用参数修改。"))
+            if node_id == output_node_id and not batch_sets_output:
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind, code="NODE_IN_USE",
+                    node_id=node_id,
+                    message=f"节点 {node_id} 是当前输出节点，删除前必须用 output.set 指向新的输出。",
+                    suggestion="在同一批操作中先用 output.set 改指输出，再删除旧输出节点。"))
+            nodes.pop(node_id, None)
+            for connection_id in list(connection_map):
+                if connection_id in scheduled_connection_removals or _connection_touches(
+                        connection_map[connection_id], node_id):
+                    connection_map.pop(connection_id, None)
+                    seen_connections.discard(connection_id)
+        elif kind == "connection.remove":
+            connection_id = operation.get("connectionId")
+            if not isinstance(connection_id, str) or connection_id not in connection_map:
+                diagnostics.append(_diagnostic(
+                    operation_index=index + 1, operation_type=kind,
+                    code="UNKNOWN_CONNECTION", value=str(connection_id),
+                    message=f"要删除的连线 {connection_id} 不在当前工程中。",
+                    suggestion="只删除当前工程中真实存在、且在编辑计划中声明的连线。"))
+                continue
+            connection_map.pop(connection_id, None)
+            seen_connections.discard(connection_id)
     # Fill the module id of every diagnostic that references a node so the
     # model (and the Studio UI) can read module, parameter, range and unit from
     # one object. Operation values are the source for newly added nodes.
@@ -928,6 +1082,7 @@ def graph_diff(base: Mapping[str, Any], draft: Mapping[str, Any]) -> dict:
     # that only sweeps a parameter or schedules a trigger still shows a diff.
     added_envelopes: List[dict] = []
     changed_envelopes: List[dict] = []
+    removed_envelopes: List[dict] = []
     for node_id, draft_node in draft_nodes.items():
         base_node = base_nodes.get(node_id) or {}
         before_envelopes = dict(base_node.get("envelopes") or {})
@@ -935,10 +1090,16 @@ def graph_diff(base: Mapping[str, Any], draft: Mapping[str, Any]) -> dict:
         for parameter in sorted(set(before_envelopes) | set(after_envelopes)):
             before_points = before_envelopes.get(parameter)
             after_points = after_envelopes.get(parameter)
-            if before_points == after_points or after_points is None:
+            if before_points == after_points:
+                continue
+            if after_points is None:
+                removed_envelopes.append({"nodeId": node_id,
+                                          "parameterId": parameter,
+                                          "before": before_points})
                 continue
             entry = {"nodeId": node_id, "parameterId": parameter,
-                     "points": after_points}
+                     "points": after_points,
+                     "before": before_points, "after": after_points}
             if before_points is None:
                 added_envelopes.append(entry)
             else:
@@ -962,6 +1123,7 @@ def graph_diff(base: Mapping[str, Any], draft: Mapping[str, Any]) -> dict:
         "changedParameters": changed_parameters,
         "addedEnvelopes": added_envelopes,
         "changedEnvelopes": changed_envelopes,
+        "removedEnvelopes": removed_envelopes,
         "addedTimelineEvents": [{"id": item.get("id"), "type": item.get("type"),
                                  "timeSeconds": item.get("timeSeconds")}
                                 for item in added_events],
@@ -991,9 +1153,20 @@ ROUTER_SKILL = """你是 ANAE Studio 的 Agent 调度器。根据用户最新消
 - "project"：用户在询问当前工程的结构、节点、参数、修订或 ANAE 模块能力，回答需要读取工程上下文。
 - "draft"：用户想创建或修改声音程序（声音设计、加节点、改参数、连线、输出等）。
 
+另外，当 action="draft" 时，用 mode 区分两种工作方式（M3-05）：
+- "create"：用户要**新做一段声音**（当前工程通常还没有 Agent 创作的成品，或用户明确要
+  从头做一段新的）。后续会先出完整声音设计计划（SoundPlan）再建图。
+- "edit"：用户在**已有声音上做局部修改**（改参数、改包络/衰减、换某层音色、加/删某一层或连线，
+  或说「保留……只改……」「把刚才那层……」）。后续只会修改必要部分，其他内容必须保持。
+  判断依据：会话里已有创作/应用的上下文，或当前工程里已有用户与 Agent 建好的声音，
+  且这次消息是在这个声音上做修改。只是打开一个带默认种子的空工程、要求做一段新声音，
+  仍然选 "create"。
+如果不确定 create 还是 edit，选 "create"（创建流程也有完整的范围校验）。
+
 规则：
-1. 只输出一个 JSON 对象：{"action":"chat"|"project"|"draft","instruction":"给声音草稿工具的完整指令","reason":"一句理由"}。
+1. 只输出一个 JSON 对象：{"action":"chat"|"project"|"draft","mode":"create"|"edit","instruction":"给声音草稿工具的完整指令","reason":"一句理由"}。
 2. instruction 只在 action=draft 时必填：保留用户目标，不要发明模块或参数；后续 SDK 工具会做真实校验。
+   指令里必须保留用户的保留要求（例如「保留撞击瞬态」「其他声层不要动」），不要省略。
 3. 不确定时选择 "chat"。
 """
 
@@ -1001,12 +1174,17 @@ ROUTER_SKILL = """你是 ANAE Studio 的 Agent 调度器。根据用户最新消
 def router_project_summary(session: Any) -> dict:
     graph = session.read_graph()
     modules = session.modules()
+    nodes = [node for node in graph.get("nodes") or [] if isinstance(node, Mapping)]
     return {
         "graphId": graph.get("graphId"),
         "revision": session.revision(),
         "layers": [layer.get("id") for layer in graph.get("layers") or []
                    if isinstance(layer, Mapping)],
-        "nodeCount": len(graph.get("nodes") or []),
+        "nodeCount": len(nodes),
+        "nodes": [{"id": node.get("id"), "moduleId": node.get("moduleId"),
+                   "layerId": node.get("layerId"),
+                   "locked": bool(node.get("locked"))}
+                  for node in nodes[:20]],
         "connectionCount": len(graph.get("connections") or []),
         "output": graph.get("output"),
         "moduleIds": [module.get("id") for module in modules
@@ -1056,7 +1234,13 @@ def parse_router(text: str) -> dict:
     reason = payload.get("reason", "")
     if not isinstance(reason, str):
         reason = ""
-    return {"action": action, "instruction": instruction, "reason": reason[:500]}
+    # M3-05: the router classifies create vs edit. Older replies without a mode
+    # stay valid; the host then falls back to the creation flow.
+    mode = payload.get("mode")
+    if mode not in ("create", "edit"):
+        mode = None
+    return {"action": action, "instruction": instruction, "reason": reason[:500],
+            "mode": mode}
 
 
 def context_for_action(session: Any, action: str) -> str:

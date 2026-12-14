@@ -18,9 +18,20 @@
  */
 
 import type { SoundPlan, SoundPlanMapping, SoundPlanStatus } from "./sound-plan.ts";
+import type {
+  ProjectHistoryEditRecord,
+  SoundEditDiff,
+  SoundEditModel,
+  SoundEditNote,
+  SoundEditPlan,
+  SoundEditScope,
+  SoundEditStatus,
+} from "./edit-plan.ts";
 
 /** SoundPlan v1 contract surface (M3-04); see `./sound-plan.ts`. */
 export * from "./sound-plan.ts";
+/** SoundEditPlan v1 contract surface (M3-05); see `./edit-plan.ts`. */
+export * from "./edit-plan.ts";
 
 /** Base path of the ANAE HTTP API v1. Same-origin by default. */
 export const ANAE_API_BASE_PATH = "/api/anae/v1";
@@ -811,6 +822,10 @@ export interface ProjectHistoryDraft {
   readonly latencyMs?: number | null;
   /** M3-03: real execution summary persisted with the draft. */
   readonly execution?: AgentDraftExecution | null;
+  /** M3-05: create or edit; older drafts have no field and are `create`. */
+  readonly mode?: "create" | "edit";
+  /** M3-05: links this draft to one `edits[]` record. */
+  readonly editId?: string | null;
 }
 
 /** Lifecycle status of one persisted plan record (M3-04).
@@ -861,6 +876,8 @@ export interface ProjectHistoryBundle {
   readonly drafts: readonly ProjectHistoryDraft[];
   /** M3-04: sound design plans (additive v1 field; absent in older bundles). */
   readonly plans?: readonly ProjectHistoryPlanRecord[];
+  /** M3-05: iterative-edit records (additive v1 field; absent in older bundles). */
+  readonly edits?: readonly ProjectHistoryEditRecord[];
   readonly checkpoints: readonly Readonly<Record<string, unknown>>[];
 }
 
@@ -901,6 +918,8 @@ export interface ProjectHistorySaved {
   readonly runs: number;
   /** M3-04: number of plan records accepted by this write. */
   readonly plans?: number;
+  /** M3-05: number of edit records accepted by this write. */
+  readonly edits?: number;
 }
 
 export interface AgentDraftSummary {
@@ -961,6 +980,18 @@ export interface AgentSoundDraft {
   readonly plan?: SoundPlan | null;
   /** M3-04: host-checked mapping from the plan to the candidate graph. */
   readonly mapping?: SoundPlanMapping | null;
+  /** M3-05: create vs local edit; older drafts are `create`. */
+  readonly mode?: "create" | "edit";
+  /** M3-05: the local-edit plan this draft implements (edit drafts only). */
+  readonly editPlan?: SoundEditPlan | null;
+  /** M3-05: host-verified semantic difference between base and candidate. */
+  readonly editDiff?: SoundEditDiff | null;
+  /** M3-05: host scope/preserve/shared-impact verdict (without the full diff). */
+  readonly editScope?: SoundEditScope | null;
+  /** M3-05: non-blocking honesty notes (e.g. a static parameter under an envelope). */
+  readonly editNotes?: readonly SoundEditNote[];
+  /** M3-05: referenced applied SoundPlan id (edit drafts). */
+  readonly planId?: string | null;
 }
 
 /** One model/validation/execution attempt inside a draft task (M3-03). */
@@ -986,6 +1017,13 @@ export interface AgentDraftRepair {
   readonly budget: number;
   readonly used: number;
   readonly stopReason: string;
+  /** M3-05: edit-mode stop reason details (scope verdict, mode). */
+  readonly mode?: string;
+  readonly scope?: {
+    readonly passed?: boolean;
+    readonly violations?: readonly string[];
+    readonly preserveFailed?: number;
+  };
 }
 
 export interface AgentDraftResources {
@@ -1003,9 +1041,11 @@ export interface AgentDraftResources {
  */
 export interface AgentDraftPlanning {
   readonly calls: number;
-  /** `model` for the dedicated planning call, `reused` for a route candidate. */
+  /** `model` for the dedicated planning call, `reused` for a route candidate,
+   * `edit-plan` for the M3-05 local-edit planning call. */
   readonly source: "model" | "reused" | string;
   readonly planId?: string | null;
+  readonly editId?: string | null;
   readonly latencyMs?: number;
   readonly validationMs?: number;
   readonly budget?: number;
@@ -1041,6 +1081,8 @@ export interface AgentDraftTaskStart {
   readonly taskId: string;
   readonly conversationId: string;
   readonly sessionId: string;
+  /** M3-05: which pipeline the task actually runs (`create` for older hosts). */
+  readonly mode?: "create" | "edit";
 }
 
 export interface AgentDraftTaskEvent {
@@ -1069,13 +1111,25 @@ export interface AgentDraftTaskEvent {
     | "plan.failed"
     | "plan.cancelled"
     | "plan.mapping"
-    | "plan.partial";
+    | "plan.partial"
+    /* M3-05 iterative-edit events (additive to the same draft-task stream). */
+    | "edit.started"
+    | "edit.targets.located"
+    | "edit.dependencies.checked"
+    | "edit.plan.created"
+    | "edit.plan.failed"
+    | "edit.clarification"
+    | "edit.diff.computed"
+    | "edit.render.checked"
+    | "edit.constraints.checked";
   readonly timestamp: string;
   /** Type-specific payload; readers ignore unknown fields (M3-04 adds `plan`
    * to `plan.created`/`draft.created` and `mapping` to `draft.created`). */
   readonly payload: Readonly<Record<string, unknown>> & {
     readonly plan?: SoundPlan | null;
     readonly mapping?: SoundPlanMapping | null;
+    readonly editPlan?: SoundEditPlan | null;
+    readonly editId?: string | null;
   };
 }
 
@@ -1091,6 +1145,13 @@ export interface AgentDraftCreated {
   readonly provider: string | null;
   readonly usage: AgentTokenUsage | null;
   readonly latencyMs: number | null;
+  /** M3-05: local-edit sync responses additionally carry the edit plan/scope. */
+  readonly mode?: "create" | "edit";
+  readonly editId?: string | null;
+  readonly editPlan?: SoundEditPlan | null;
+  readonly editScope?: SoundEditScope | null;
+  readonly editDiff?: SoundEditDiff | null;
+  readonly editNotes?: readonly SoundEditNote[];
 }
 
 export interface AgentDraftApplied {
@@ -1100,6 +1161,18 @@ export interface AgentDraftApplied {
   readonly graph: SoundGraph;
   readonly receipt: unknown;
   readonly history: unknown;
+  /** M3-05: present on edit drafts (the original plan record stays untouched). */
+  readonly mode?: "create" | "edit";
+  readonly editId?: string | null;
+  readonly edit?: {
+    readonly editId: string;
+    readonly status: SoundEditStatus;
+    readonly appliedRevision: number | null;
+    readonly appliedAt: string | null;
+    readonly editType: string | null;
+    readonly editPlan: SoundEditPlan;
+    readonly scopeCheck: Readonly<Record<string, unknown>> | null;
+  } | null;
 }
 
 export interface AgentConversation {
@@ -1220,6 +1293,9 @@ export interface AgentMessageInput {
 
 export interface AgentRouteResult {
   readonly action: "chat" | "project" | "draft";
+  /** M3-05: for `draft`, whether this is a new sound (`create`) or a local edit
+   * on the existing project (`edit`). Older hosts omit it. */
+  readonly mode?: "create" | "edit" | null;
   readonly instruction: string;
   readonly reason: string;
   readonly context: string;
@@ -1327,6 +1403,7 @@ export interface AneApiClient {
     readonly conversationId?: string;
     readonly profileId?: string;
     readonly expectedGraphRevision?: number;
+    readonly mode?: "create" | "edit";
   }): Promise<AgentDraftCreated>;
   /** Unified agent entry: let the model choose chat / project question / draft. */
   routeAgentMessage(sessionId: string, request: {
@@ -1338,6 +1415,10 @@ export interface AneApiClient {
     readonly conversationId?: string;
     readonly profileId?: string;
     readonly expectedGraphRevision?: number;
+    /** M3-05: explicit pipeline choice. When omitted, the host uses the memory
+     * of the last `routeAgentMessage` call for the same instruction, else
+     * `create`. */
+    readonly mode?: "create" | "edit";
     readonly repairDiagnostics?: readonly Readonly<Record<string, unknown>>[];
     readonly repairOperations?: readonly Readonly<Record<string, unknown>>[];
   }): Promise<AgentDraftTaskStart>;
@@ -1353,7 +1434,11 @@ export interface AneApiClient {
   previewSoundDraft(sessionId: string, draftId: string,
                     options?: { readonly durationSeconds?: number;
                                 readonly sampleRate?: number;
-                                readonly channels?: number }): Promise<RenderedWav>;
+                                readonly channels?: number;
+                                /** M3-05 A/B: `base` renders the current project,
+                                 * `candidate` (default) the draft candidate. Same
+                                 * duration/sample-rate/channels on both sides. */
+                                readonly side?: "base" | "candidate" }): Promise<RenderedWav>;
   discardSoundDraft(sessionId: string, draftId: string): Promise<{ readonly draftId: string; readonly status: string }>;
 
   /* M3-04 SoundPlan v1 ------------------------------------------------- */
@@ -1365,6 +1450,13 @@ export interface AneApiClient {
    * The document is returned exactly as the host wrote it; use `parseSoundPlan`
    * before rendering and `unknownPlanVersion` to detect a read-only old plan. */
   getAgentPlan(sessionId: string, planId: string): Promise<{ plan: SoundPlan }>;
+
+  /* M3-05 Iterative Editing -------------------------------------------- */
+
+  /** List this project's edit records, oldest first (in-memory + saved history). */
+  listAgentEdits(sessionId: string): Promise<readonly ProjectHistoryEditRecord[]>;
+  /** Read one edit record (intent, plan, base/applied revisions, scope verdict). */
+  getAgentEdit(sessionId: string, editId: string): Promise<{ edit: ProjectHistoryEditRecord }>;
 }
 
 /** Header names carrying the composite revision. */
@@ -2184,11 +2276,13 @@ function commandBody(request: ApplyCommandRequest): Record<string, unknown> {
     async previewSoundDraft(sessionId: string, draftId: string,
                             options: { readonly durationSeconds?: number;
                                        readonly sampleRate?: number;
-                                       readonly channels?: number } = {}): Promise<RenderedWav> {
+                                       readonly channels?: number;
+                                       readonly side?: "base" | "candidate" } = {}): Promise<RenderedWav> {
       const body: Record<string, unknown> = {};
       if (options.durationSeconds !== undefined) body["durationSeconds"] = options.durationSeconds;
       if (options.sampleRate !== undefined) body["sampleRate"] = options.sampleRate;
       if (options.channels !== undefined) body["channels"] = options.channels;
+      if (options.side !== undefined) body["side"] = options.side;
       return requestWav(
         `/projects/${encodeURIComponent(sessionId)}/agent/drafts/${encodeURIComponent(draftId)}/preview`,
         body);
@@ -2219,6 +2313,27 @@ function commandBody(request: ApplyCommandRequest): Record<string, unknown> {
         { method: "GET" }), "getAgentPlan");
       expectRecord(value["plan"], "getAgentPlan.plan");
       return value as unknown as { plan: SoundPlan };
+    },
+
+    /* M3-05 Iterative Editing ------------------------------------------- */
+
+    async listAgentEdits(sessionId: string): Promise<readonly ProjectHistoryEditRecord[]> {
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/agent/edits`, { method: "GET" }),
+        "listAgentEdits");
+      return expectArray(value["edits"], "listAgentEdits.edits") as unknown as
+        readonly ProjectHistoryEditRecord[];
+    },
+
+    async getAgentEdit(sessionId: string, editId: string): Promise<{ edit: ProjectHistoryEditRecord }> {
+      if (typeof editId !== "string" || editId.trim() === "") {
+        throw new TypeError("getAgentEdit needs a non-empty edit id.");
+      }
+      const value = expectRecord(await requestValue<unknown>(
+        `/projects/${encodeURIComponent(sessionId)}/agent/edits/${encodeURIComponent(editId)}`,
+        { method: "GET" }), "getAgentEdit");
+      expectRecord(value["edit"], "getAgentEdit.edit");
+      return value as unknown as { edit: ProjectHistoryEditRecord };
     },
   };
 }

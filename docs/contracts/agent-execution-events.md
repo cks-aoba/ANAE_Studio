@@ -271,3 +271,47 @@ reported by `GET /settings.contractVersion`. The draft-task layer in §5 is an
 additive, separate envelope; adding its types/optional payload fields does not
 change the `anae-agent/1` generation string, and its events must never be merged
 into a run envelope.
+
+## 7. M3-05 局部编辑任务事件（加性）
+
+局部编辑复用 §5 的草稿任务信封（同一 `draft-task` 流，`draft.created`/`draft.failed`/
+`draft.cancelled` 结束），并按真实阶段追加下列事件。全部是加性字段，旧客户端忽略未知类型
+不受影响。`draft.started` 新增 `mode: "create" | "edit"`；`model.requested`/`model.completed`
+的 `phase` 新增 `"edit-plan"`。
+
+| 事件 | 时机 | 关键载荷 |
+| --- | --- | --- |
+| `edit.started` | 读取实时图/计划/上一次编辑后，发起编辑规划调用前 | `editId`, `requestText`, `graphRevision`, `baseGraphRevision`, `nodeCount`, `hasAppliedPlan`, `appliedPlanId`, `planStale`, `hasPreviousEdit`, `planDifferences` |
+| `edit.targets.located` | 编辑计划通过宿主校验后 | `editId`, `intent{summary, editType}`, `targets`（摘要）, `preserve`, `sharedImpact` |
+| `edit.dependencies.checked` | 生成**之前**的锁定与共享预检 | `blocked`, `blockers[{code,target,message}]`, `affectedPlanLayers`, `affectedGraphLayers`, `otherAffectedPlanLayers`, `sharedCandidates`, `additiveSharedNodes` |
+| `edit.plan.created` | 编辑计划通过校验、预检未阻断 | `editId`, `editPlan`, `summary`, `editType`, `targets`, `preserve`, `sharedImpact`, `notes` |
+| `edit.plan.failed` | 解析/校验编辑计划失败 | `error{code,message,diagnostics}` |
+| `edit.clarification` | 需要用户澄清，未写工程 | `editId`, `question`, `candidates[{kind,id,label,reason}]`, `summary`, `graphRevision`, `written:false` |
+| `edit.render.checked` | 候选隔离构建成功后，宿主用一次性渲染探测候选是否可试听 | `passed`, `error{code,message}`（失败时）, `attempt` |
+| `edit.diff.computed` | 候选真实构建完成、语义差异算完 | `editId`, `attempt`, `summary`（计数）, `addedNodes`, `removedNodes`, `changedParameters[{nodeId,parameterId,before,after}]`, `changedEnvelopes`, `addedConnections`, `removedConnections`, `outputChanged` |
+| `edit.constraints.checked` | 授权范围、保留与共享影响核对完成 | `editId`, `attempt`, `passed`, `violations[{code,message,path,target,suggestion,repairable}]`, `preserve[{kind,id,ok,reason}]`, `sharedImpact[{nodeId,effect,declared,additive,affectsLayerIds,…}]`, `summary` |
+
+阶段顺序（成功）：
+
+```text
+draft.started → context.prepared → edit.started
+→ model.requested(edit-plan) → model.completed(edit-plan)
+→ edit.targets.located → edit.dependencies.checked → edit.plan.created
+→ model.requested(generate) → model.completed(generate)
+→ validation.started → [validation.failed → repair.started]* → execution.started → execution.completed
+→ edit.render.checked
+→ edit.diff.computed → edit.constraints.checked
+→ [repair.started(reason=edit_render|edit_scope) → …重试…]*
+→ plan.mapping → [plan.partial]
+→ draft.building → draft.created → draft.completed
+```
+
+- 失败：`draft.failed` 带 `error{code,message,diagnostics,retryable}`；`edit.clarification`
+  之后为 `EDIT_CLARIFICATION`；编辑计划无效为 `EDIT_*`；候选不可试听耗尽预算为
+  `EDIT_CANDIDATE_UNRENDERABLE`；越权/破坏保留耗尽预算为 `EDIT_SCOPE_VIOLATION`。
+- 取消：`draft.cancelled`（与旧流程一致）。
+- 事件只来自真实阶段：`edit.dependencies.checked` 之前不会有 `execution.started`；
+  `plan.mapping`/`plan.partial` 是"原计划映射重新核对到编辑后候选图"的结果（`evaluatedFor:
+  "edit-candidate"`），不代表重新生成了一份 SoundPlan。
+- 编辑/应用/丢弃/过期：`edit.applied` 不新增事件类型——应用与丢弃通过草稿接口响应中的
+  `edit` 字段与 `GET /agent/edits` 的记录状态体现（`applied`/`discarded`/`expired`）。

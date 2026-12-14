@@ -419,6 +419,30 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
   最后一项表示计划格式版本未知：记录原样保留、只读回看、不允许应用，也不阻断工程打开。
 - 隐私规则同样适用：计划里不得出现隐藏推理、凭据或原始网络日志；写入方在持久化前拒绝这些字段。
 
+### 4.12 M3-05 编辑记录 `edits[]`
+
+局部编辑按运行保存一条记录；它不复制草稿操作/代码/执行证据，通过 `draftId` 关联 `drafts[]`。
+服务端在保存历史时合并（客户端未发送 `edits` 也会保存）：
+
+```text
+{ editId, conversationId, draftId, status, createdAt, updatedAt,
+  baseGraphRevision, appliedRevision, appliedAt, instruction, summary, editType,
+  planId, editPlan, scopeCheck, model, provider, usage, latencyMs }
+```
+
+- `editPlan` 遵循 [SoundEditPlan](sound-edit-plan.md) 契约（`urn:anae:contract:sound-edit-plan:v1`），
+  只读保留；未知版本的记录不阻止工程打开；
+- `scopeCheck` 是宿主对真实候选工程的核对结果：`passed`、`violations`、`preserve`、
+  `sharedImpact`、`summary`、`diff`（语义差异）、受影响节点/声层；
+- `status` ∈ `validated`/`applied`/`discarded`/`expired`/`rejected`/`cancelled`；
+- `drafts[]` 增加可选 `mode`（`create`/`edit`）与 `editId`；`graphOperation` 允许
+  `node.remove`/`connection.remove`（仅编辑草稿）；
+- 原计划记录（`plans[]`）的正文与 `appliedRevision` 不因编辑而变；其 `mapping` 可更新为
+  "重新核对到当前图"的结果。服务端在保存时还原原计划自身的 `status`/`draftId`/`appliedRevision`，
+  避免旧前端按编辑草稿生命周期改写它们；
+- 隐私规则同 §4.10：不保存隐藏推理、凭据、原始请求/响应；写入带 `reasoning`/`apiKey` 等键的
+  编辑记录返回 422 `HISTORY_INVALID`。`edits[]` 最多 50 条、单条 ≤64 KiB。
+
 ## 5. 读取/写入规则
 
 ### 5.1 读取状态机（02b 实现，02a 以参考实现与样例固化）
@@ -812,4 +836,5 @@ def copy_history(source_path: str, target_path: str, graph_id: str) -> dict: ...
 | --- | --- | --- | --- |
 | 2026-12-13 | 草案 v1（M3-02a） | 初版：身份/布局/格式/读写/一致性/样例/接口提案；未接入生产。 | Programmer (M3-02a) |
 | 2026-12-14 | v1（M3-02c/03/04 加性） | 记录 §4.11 的加性成员：`project.fileSha256`、`message.draft` 与草稿状态词、完整 `draft` 记录、`draft.execution`、`draft.planId`、根 `plans[]`。 | Programmer (M3-04) |
+| 2026-12-14 | v1（M3-05 加性） | 新增根 `edits[]` 编辑记录、草稿 `mode`/`editId` 与 `node.remove`/`connection.remove` 操作类型；计划的 `mapping` 可随编辑更新，原计划`appliedRevision` 不变。 | Programmer (M3-05) |
 | 2026-12-14 | v1（M3-04a / I-020） | 公开 Schema 与真实序列化对齐：补 `plans`、`fileSha256`、`message.draft`、完整草稿与 `graphOperation`；计划记录以 `urn:anae:contract:sound-plan:v1` 引用 SoundPlan 契约。新增成员保持可选，旧文件仍合法。 | Programmer (M3-04a) |

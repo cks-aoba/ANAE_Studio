@@ -4574,6 +4574,10 @@ async function startFakeProviderServer() {
     draftContent: null, routeContent: null, requests: [], draftSequence: [],
     // M3-04: scripted SoundPlan reply; `null` means "derive from the catalog".
     planContent: null,
+    // M3-05: scripted SoundEditPlan / local-edit operation batch. A scenario
+    // always scripts these explicitly; an unscripted edit-plan call gets a
+    // clarification request (never a fabricated edit).
+    editPlanContent: null, editDraftContent: null, editDraftSequence: [],
   };
   const server = createServer((req, res) => {
     let raw = "";
@@ -4616,6 +4620,47 @@ async function startFakeProviderServer() {
         // `draftContent`/`draftSequence` for the program); otherwise they are
         // answered deterministically from the real catalog/plan in the prompt,
         // exactly like the mock provider's `mock_tasks` module does.
+        if (systemText.includes("ANAE-TASK:sound-edit-plan")) {
+          const content = state.editPlanContent
+            ?? JSON.stringify({
+              summary: "无法确定修改目标，先向用户澄清",
+              editPlan: {
+                schemaVersion: "1.0",
+                intent: { summary: "无法确定修改目标", editType: "clarify" },
+                clarification: {
+                  needed: true,
+                  question: "请说明要修改哪个声层或节点。",
+                  candidates: [],
+                },
+                targets: { layers: [], nodes: [], parameters: [], envelopes: [],
+                  newNodes: [], removeNodes: [], newConnections: [],
+                  removeConnections: [], output: null },
+                preserve: {}, sharedImpact: [], expectedChanges: [],
+              },
+            });
+          res.writeHead(200, { "content-type": "application/json", "connection": "close" });
+          res.end(JSON.stringify({
+            model: "fake-chat",
+            choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }],
+            usage: { prompt_tokens: 340, completion_tokens: 200, total_tokens: 540 },
+          }));
+          return;
+        }
+        if (systemText.includes("ANAE-TASK:sound-edit-program")) {
+          const scripted = state.editDraftSequence.length > 0
+            ? state.editDraftSequence.shift()
+            : state.editDraftContent;
+          const content = scripted ?? JSON.stringify({
+            summary: "没有可执行的局部修改", operations: [],
+          });
+          res.writeHead(200, { "content-type": "application/json", "connection": "close" });
+          res.end(JSON.stringify({
+            model: "fake-chat",
+            choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }],
+            usage: { prompt_tokens: 360, completion_tokens: 150, total_tokens: 510 },
+          }));
+          return;
+        }
         if (systemText.includes("ANAE-TASK:sound-plan")) {
           const scripted = state.draftSequence.length > 0
             ? state.draftSequence[0]
@@ -6371,6 +6416,684 @@ async function scenarioSoundPlanning(cdp, context) {
   }
 }
 
+async function scenarioIterativeEditing(cdp, context) {
+  // M3-05: multi-round local editing through the frozen M3-04 Studio.
+  // The model is the deterministic fake provider; everything else is real: the
+  // edit-plan/scope host checks, isolated execution, native render, project
+  // transactions and the history bundle.
+  const { base } = context;
+  const shotsDir = join(context.workDir, "shots");
+  const rec = context.recorder;
+  const group = "M3-05 多轮局部编辑";
+  const fake = await startFakeProviderServer();
+  const textOf = (selector) => evaluate(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element === null ? null : (element.textContent || "").replace(/\\s+/g, " ").trim();
+  })()`);
+  const countOf = (selector) => evaluate(cdp,
+    `document.querySelectorAll(${JSON.stringify(selector)}).length`);
+  const waitText = (selector, needle, timeout = 25_000) => waitFor(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element !== null && (element.textContent || "").includes(${JSON.stringify(needle)});
+  })()`, { timeout });
+  const sessionId = () => evaluate(cdp, "window.__migrationState?.sessionId ?? null");
+  const getJson = async (path) => {
+    const response = await fetch(base + path);
+    return response.json();
+  };
+  const projectGraph = async () => {
+    const id = await sessionId();
+    const payload = await getJson("/api/anae/v1/projects/" + id + "/graph");
+    if (payload.ok !== true) throw new Error("graph API failed: " + JSON.stringify(payload.error));
+    return payload.value.graph;
+  };
+  const projectRevision = async () => {
+    const id = await sessionId();
+    const payload = await getJson("/api/anae/v1/projects/" + id);
+    if (payload.ok !== true) throw new Error("project API failed: " + JSON.stringify(payload.error));
+    return payload.value.revision.graphRevision;
+  };
+  const projectEdits = async () => {
+    const id = await sessionId();
+    const payload = await getJson("/api/anae/v1/projects/" + id + "/agent/edits");
+    if (payload.ok !== true) throw new Error("edits API failed: " + JSON.stringify(payload.error));
+    return payload.value.edits;
+  };
+  const pcm = (wav) => {
+    let offset = 12;
+    while (offset + 8 <= wav.length) {
+      const id = wav.toString("ascii", offset, offset + 4);
+      const size = wav.readUInt32LE(offset + 4);
+      if (id === "data") return { frames: Math.floor(size / 2), data: wav.subarray(offset + 8, offset + 8 + size) };
+      offset += 8 + size + (size % 2);
+    }
+    throw new Error("no data chunk in WAV");
+  };
+  const rms = (data, startFraction, endFraction) => {
+    const total = Math.floor(data.length / 2);
+    const start = Math.floor(total * startFraction);
+    const end = Math.max(start + 1, Math.floor(total * endFraction));
+    let sum = 0;
+    for (let index = start; index < end; index += 1) {
+      const sample = data.readInt16LE(index * 2);
+      sum += sample * sample;
+    }
+    return Math.sqrt(sum / (end - start));
+  };
+  const peak = (data) => {
+    let value = 0;
+    for (let index = 0; index + 1 < data.length; index += 2) {
+      value = Math.max(value, Math.abs(data.readInt16LE(index)));
+    }
+    return value;
+  };
+
+  // The metal collision this scenario creates and then edits round by round.
+  // (The same graph shape the Python integration suite builds through HTTP.)
+  const METAL_PLAN = {
+    schemaVersion: "1.0",
+    intent: { summary: "清脆金属碰撞：噪声瞬态激励两个非谐波模态", designType: "oneshot",
+      durationSeconds: 1.2 },
+    layers: [
+      { layerId: "impact-transient", name: "冲击瞬态", role: "碰撞瞬间的短促宽频能量",
+        nodes: [{ nodeId: "m-burst", moduleId: "anae.noise-burst", moduleVersion: "0.1.0",
+          parameters: { duration: 0.012 } }] },
+      { layerId: "metal-low", name: "低频金属模态", role: "厚重、较慢衰减的模态共振",
+        nodes: [{ nodeId: "m-low", moduleId: "anae.modal-resonator", moduleVersion: "0.1.0",
+          parameters: { frequency: 420, decay: 0.55, gain: 0.7 } }],
+        sharedNodeIds: ["m-mix", "m-out"] },
+      { layerId: "metal-high", name: "高频金属模态", role: "明亮、清脆的接触细节",
+        nodes: [{ nodeId: "m-high", moduleId: "anae.modal-resonator", moduleVersion: "0.1.0",
+          parameters: { frequency: 1900, decay: 0.18, gain: 0.45 } }],
+        sharedNodeIds: ["m-mix", "m-out"] },
+    ],
+    sharedNodes: [
+      { nodeId: "m-mix", moduleId: "anae.mixer", moduleVersion: "0.1.0",
+        parameters: { inputs: 2 } },
+      { nodeId: "m-out", moduleId: "anae.gain", moduleVersion: "0.1.0",
+        parameters: { gain: 0.6 },
+        envelopes: { gain: [
+          { timeSeconds: 0.0, value: 0.9 },
+          { timeSeconds: 0.08, value: 0.6 },
+          { timeSeconds: 1.2, value: 0.0 }] } },
+    ],
+    connections: [
+      { connectionId: "w-burst-low", from: { nodeId: "m-burst", portId: "audioOut" },
+        to: { nodeId: "m-low", portId: "audioIn" } },
+      { connectionId: "w-burst-high", from: { nodeId: "m-burst", portId: "audioOut" },
+        to: { nodeId: "m-high", portId: "audioIn" } },
+      { connectionId: "w-low-mix", from: { nodeId: "m-low", portId: "audioOut" },
+        to: { nodeId: "m-mix", portId: "in1" } },
+      { connectionId: "w-high-mix", from: { nodeId: "m-high", portId: "audioOut" },
+        to: { nodeId: "m-mix", portId: "in2" } },
+      { connectionId: "w-mix-out", from: { nodeId: "m-mix", portId: "audioOut" },
+        to: { nodeId: "m-out", portId: "audioIn" } },
+    ],
+    output: { nodeId: "m-out", portId: "audioOut" },
+  };
+  const nodeOp = (id, moduleId, parameters) => ({
+    type: "node.add", node: { id, moduleId, moduleVersion: "0.1.0", layerId: "main", parameters },
+  });
+  const wireOp = (id, fromNode, toNode, toPort, fromPort = "audioOut") => ({
+    type: "connection.add", connection: {
+      id, from: { nodeId: fromNode, portId: fromPort }, to: { nodeId: toNode, portId: toPort } },
+  });
+  const METAL_OPS = [
+    nodeOp("m-burst", "anae.noise-burst", { duration: 0.012 }),
+    nodeOp("m-low", "anae.modal-resonator", { frequency: 420, decay: 0.55, gain: 0.7 }),
+    nodeOp("m-high", "anae.modal-resonator", { frequency: 1900, decay: 0.18, gain: 0.45 }),
+    nodeOp("m-mix", "anae.mixer", { inputs: 2 }),
+    nodeOp("m-out", "anae.gain", { gain: 0.6 }),
+    wireOp("w-burst-low", "m-burst", "m-low", "audioIn"),
+    wireOp("w-burst-high", "m-burst", "m-high", "audioIn"),
+    wireOp("w-low-mix", "m-low", "m-mix", "in1"),
+    wireOp("w-high-mix", "m-high", "m-mix", "in2"),
+    wireOp("w-mix-out", "m-mix", "m-out", "audioIn"),
+    { type: "envelope.set", nodeId: "m-out", parameterId: "gain",
+      points: [{ timeSeconds: 0.0, value: 0.9 }, { timeSeconds: 0.08, value: 0.6 },
+        { timeSeconds: 1.2, value: 0.0 }] },
+    { type: "output.set", output: { nodeId: "m-out", portId: "audioOut" } },
+  ];
+  const basePreserve = {
+    layers: [
+      { layerId: "impact-transient", reason: "保留撞击瞬态" },
+      { layerId: "metal-low", reason: "低频层保持不变" },
+    ],
+  };
+  const DECAY_PLAN = {
+    schemaVersion: "1.0",
+    intent: { summary: "延长高频金属共鸣的衰减，保留撞击瞬态", editType: "parameter" },
+    targets: { parameters: [{ nodeId: "m-high", parameterId: "decay", change: "higher",
+      expectedValue: 0.6, reason: "让高频金属余振拖得更长" }] },
+    preserve: basePreserve,
+    sharedImpact: [],
+    expectedChanges: [{ target: "m-high.decay", before: 0.18, after: 0.6 }],
+  };
+  const GAIN_PLAN = {
+    schemaVersion: "1.0",
+    intent: { summary: "把刚才那层的音量降低一点", editType: "parameter" },
+    targets: { parameters: [{ nodeId: "m-high", parameterId: "gain", change: "lower",
+      expectedValue: 0.25, reason: "降低高频层音量" }] },
+    preserve: basePreserve,
+    sharedImpact: [],
+    expectedChanges: [{ target: "m-high.gain", before: 0.45, after: 0.25 }],
+  };
+  const ADD_PLAN = {
+    schemaVersion: "1.0",
+    intent: { summary: "增加一层轻微的低频机械共振", editType: "structure" },
+    targets: {
+      newNodes: [{ nodeId: "m-mech", moduleId: "anae.modal-resonator",
+        moduleVersion: "0.1.0", layerId: "main", purpose: "低频机械共振层" }],
+      parameters: [{ nodeId: "m-mix", parameterId: "inputs", change: "higher",
+        expectedValue: 3, reason: "为新层启用第三个混音输入" }],
+      newConnections: [
+        { connectionId: "w-burst-mech",
+          from: { nodeId: "m-burst", portId: "audioOut" },
+          to: { nodeId: "m-mech", portId: "audioIn" },
+          reason: "用撞击瞬态激励低频机械共振" },
+        { connectionId: "w-mech-mix",
+          from: { nodeId: "m-mech", portId: "audioOut" },
+          to: { nodeId: "m-mix", portId: "in3" }, reason: "并入共享混音" },
+      ],
+    },
+    preserve: {
+      layers: [
+        { layerId: "impact-transient", reason: "保留撞击瞬态" },
+        { layerId: "metal-low", reason: "保留低频金属" },
+        { layerId: "metal-high", reason: "保留高频金属" },
+      ],
+    },
+    sharedImpact: [{ nodeId: "m-mix", effect: "additive",
+      affectsLayerIds: ["impact-transient", "metal-low", "metal-high"],
+      reason: "只增加一个混音输入，不改变已有输入的增益与路由" }],
+    expectedChanges: [{ target: "m-mix.inputs", before: 2, after: 3 }],
+  };
+  const opsReply = (operations) => JSON.stringify({ summary: "落实局部修改", operations });
+  const planReply = (editPlan) => JSON.stringify({
+    summary: editPlan.intent.summary, editPlan,
+  });
+
+  let roundTwo = null;
+
+  const sendEdit = async (instruction, editPlan, operations) => {
+    fake.state.routeContent = JSON.stringify({
+      action: "draft", mode: "edit", instruction, reason: "在已有金属碰撞上做局部修改",
+    });
+    fake.state.editPlanContent = planReply(editPlan);
+    fake.state.editDraftContent = opsReply(operations);
+    const editsBefore = await projectEdits();
+    await typeInto(cdp, ".capsule-input", instruction, { enter: true });
+    const deadline = Date.now() + 60_000;
+    let edit = null;
+    while (Date.now() < deadline) {
+      const edits = await projectEdits();
+      if (edits.length > editsBefore.length) {
+        edit = edits[edits.length - 1];
+        break;
+      }
+      await sleep(250);
+    }
+    if (edit === null) {
+      throw new Error("no edit record was created for: " + instruction
+        + " panel=" + String(await textOf(".thinking-stream")).slice(0, 600));
+    }
+    if (typeof edit.draftId !== "string" || edit.draftId === "") {
+      throw new Error("edit record has no draft: " + JSON.stringify(edit).slice(0, 500));
+    }
+    await waitFor(cdp,
+      `document.querySelector('.draft-card[data-draft-id="${edit.draftId}"]') !== null`,
+      { timeout: 30_000 });
+    return edit;
+  };
+  const applyDraftThroughUi = async (draftId) => {
+    const revisionBefore = await projectRevision();
+    if (await countOf(".plan-card [data-plan-body]") > 0) {
+      await clickSelector(cdp, ".plan-card .plan-head");
+      await sleep(250);
+    }
+    await revealPanelBottom(cdp);
+    await clickWhenHittable(cdp, `.draft-card[data-draft-id="${draftId}"] [data-action="apply"]`,
+      { text: "应用到工程" });
+    let revisionAfter = revisionBefore;
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline) {
+      revisionAfter = await projectRevision();
+      if (revisionAfter > revisionBefore) break;
+      await sleep(200);
+    }
+    if (!(revisionAfter > revisionBefore)) {
+      throw new Error("apply did not advance the revision: " + revisionBefore + " → " + revisionAfter);
+    }
+    // Wait for the UI to settle (two consecutive idle reads) before the next step.
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const busy = await evaluate(cdp, "window.__migrationState?.busy !== false");
+      if (busy === false) {
+        await sleep(250);
+        if (await evaluate(cdp, "window.__migrationState?.busy !== false") === false) break;
+      } else {
+        await sleep(200);
+      }
+    }
+    return { before: revisionBefore, after: revisionAfter };
+  };
+
+  try {
+    await resetAgentProfiles(base);
+    await configureFakeProfile(base, fake);
+    await navigate(cdp, base + "/");
+    await waitFor(cdp,
+      "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+      { timeout: 40_000 });
+    await sleep(900);
+
+    // -- round 1: create the metal collision (M3-04 create path) ----------
+    await rec.run(group, "m3-05.create-metal",
+      "Round 1 creates the metal collision; the agent then keeps editing it instead of rebuilding",
+      async () => {
+        const instruction = "帮我制作一声清脆的金属碰撞音效，具有明显的瞬态和逐渐衰减的金属共鸣。";
+        fake.state.routeContent = JSON.stringify({
+          action: "draft", mode: "create", instruction, reason: "用户要创作声音",
+        });
+        fake.state.planContent = JSON.stringify({ summary: METAL_PLAN.intent.summary, plan: METAL_PLAN });
+        fake.state.draftContent = JSON.stringify({ summary: "金属碰撞", operations: METAL_OPS });
+        await typeInto(cdp, ".capsule-input", instruction, { enter: true });
+        await waitFor(cdp, 'document.querySelector(".draft-card[data-draft-id]") !== null',
+          { timeout: 60_000 });
+        await revealPanelBottom(cdp);
+        await clickWhenHittable(cdp, '.draft-card [data-action="apply"]',
+          { text: "应用到工程" });
+        const deadline = Date.now() + 25_000;
+        while (Date.now() < deadline) {
+          const nodes = (await projectGraph()).nodes.map((node) => node.id);
+          if (nodes.includes("m-out")) break;
+          await sleep(200);
+        }
+        const graph = await projectGraph();
+        const nodes = graph.nodes.map((node) => node.id);
+        for (const id of ["m-burst", "m-low", "m-high", "m-mix", "m-out"]) {
+          if (!nodes.includes(id)) throw new Error("created graph is missing " + id + ": " + JSON.stringify(nodes));
+        }
+        if (graph.connections.length !== 5) throw new Error("connections: " + graph.connections.length);
+        fake.state.planContent = null;
+        fake.state.draftContent = null;
+        await screenshotNamed(cdp, shotsDir, "iterative-01-created");
+        return "5 nodes / 5 wires created and applied; revision " + (await projectRevision());
+      });
+
+    // -- round 2: extend only the high resonance --------------------------
+    await rec.run(group, "m3-05.edit-round2-decay",
+      "Round 2 edits only the high-resonance decay; the diff, the plan mapping and the audio all agree",
+      async () => {
+        const instruction = "保留原来的撞击瞬态，只把高频金属共鸣的衰减时间延长。";
+        const edit = await sendEdit(instruction, DECAY_PLAN, [
+          { type: "parameter.set", nodeId: "m-high", parameterId: "decay", value: 0.6 },
+        ]);
+        roundTwo = edit;
+        if (edit.editType !== "parameter") throw new Error("editType: " + edit.editType);
+        if (edit.editPlan === undefined || edit.editPlan.intent.summary !== DECAY_PLAN.intent.summary) {
+          throw new Error("edit plan summary/record mismatch");
+        }
+        const diff = edit.scopeCheck?.diff;
+        if (diff === undefined) throw new Error("edit record has no semantic diff");
+        const changed = (diff.nodes?.changed ?? []).flatMap((node) =>
+          node.changes.map((change) => ({ node: node.nodeId, ...change })));
+        if (changed.length !== 1) throw new Error("expected exactly one change: " + JSON.stringify(changed));
+        if (changed[0].node !== "m-high" || changed[0].parameterId !== "decay"
+          || changed[0].before !== 0.18 || changed[0].after !== 0.6) {
+          throw new Error("unexpected diff: " + JSON.stringify(changed));
+        }
+        if (diff.nodes.added.length !== 0 || diff.nodes.removed.length !== 0
+          || diff.connections.added.length !== 0 || diff.connections.removed.length !== 0) {
+          throw new Error("round 2 changed structure: " + JSON.stringify(diff.counts));
+        }
+        const preserve = (edit.scopeCheck?.preserve ?? []).map((item) => item.id + ":" + item.ok);
+        if (!preserve.includes("impact-transient:true") || !preserve.includes("metal-low:true")) {
+          throw new Error("preserve results: " + JSON.stringify(preserve));
+        }
+        // The draft card shows which parameter changed; the plan card shows that
+        // the ORIGINAL design plan no longer matches the intentionally edited layer.
+        await waitText(".draft-card", "m-high.decay", 15_000);
+        if (await countOf('.plan-card [data-layer-id="metal-high"]') === 0) {
+          await clickSelector(cdp, ".plan-card .plan-head");
+          await sleep(300);
+        }
+        const highRow = await textOf('.plan-card [data-layer-id="metal-high"]');
+        if (highRow === null || !highRow.includes("部分实现")) {
+          throw new Error("plan card did not mark the edited layer as partial: " + String(highRow));
+        }
+        // Before/after audition via the A/B preview: same format, real engine,
+        // candidate keeps more energy in the tail, neither writes the project.
+        const revisionBefore = await projectRevision();
+        const preview = async (side) => {
+          const response = await fetch(base + "/api/anae/v1/projects/" + (await sessionId())
+            + "/agent/drafts/" + edit.draftId + "/preview", {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ durationSeconds: 1.0, sampleRate: 48000, channels: 1, side }),
+          });
+          if (response.status !== 200) throw new Error(side + " preview " + response.status
+            + ": " + String(await response.text()).slice(0, 300));
+          return { wav: Buffer.from(await response.arrayBuffer()), side: response.headers.get("x-anae-preview-side") };
+        };
+        const baseA = await preview("base");
+        const candA = await preview("candidate");
+        if (baseA.side !== "base" || candA.side !== "candidate") {
+          throw new Error("preview side headers: " + baseA.side + "/" + candA.side);
+        }
+        const baseRms = rms(pcm(baseA.wav).data, 0.45, 0.95);
+        const candRms = rms(pcm(candA.wav).data, 0.45, 0.95);
+        if (!(candRms > baseRms * 1.15)) {
+          throw new Error("tail energy did not grow: base=" + Math.round(baseRms)
+            + " candidate=" + Math.round(candRms));
+        }
+        if (await projectRevision() !== revisionBefore) throw new Error("preview wrote the project");
+        await screenshotNamed(cdp, shotsDir, "iterative-02-edit-round2");
+        return "diff = m-high.decay 0.18→0.6 only; preserve ok; plan layer partial; tail RMS ratio "
+          + (candRms / Math.max(baseRms, 1e-9)).toFixed(2) + "× (peak " + peak(pcm(candA.wav).data) + ")";
+      });
+
+    await rec.run(group, "m3-05.apply-undo-redo",
+      "Applying the edit is one transaction; undo restores the pre-edit sound and redo restores the edit",
+      async () => {
+        const edit = roundTwo;
+        if (edit === null) throw new Error("round 2 did not produce an edit");
+        const graphBefore = await projectGraph();
+        const beforeNodes = new Map(graphBefore.nodes.map((node) => [node.id, node]));
+        const applied = await applyDraftThroughUi(edit.draftId);
+        const afterGraph = await projectGraph();
+        const afterNodes = new Map(afterGraph.nodes.map((node) => [node.id, node]));
+        if (afterNodes.get("m-high").parameters.decay !== 0.6) {
+          throw new Error("applied decay is " + afterNodes.get("m-high").parameters.decay);
+        }
+        for (const [id, node] of beforeNodes) {
+          if (id === "m-high") continue;
+          if (JSON.stringify(afterNodes.get(id)) !== JSON.stringify(node)) {
+            throw new Error("non-target node changed: " + id);
+          }
+        }
+        if (JSON.stringify(afterGraph.connections) !== JSON.stringify(graphBefore.connections)) {
+          throw new Error("connections changed");
+        }
+        const render = async () => {
+          const response = await fetch(base + "/api/anae/v1/projects/" + (await sessionId())
+            + "/preview", {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ durationSeconds: 1.0, sampleRate: 48000, channels: 1 }),
+          });
+          if (response.status !== 200) throw new Error("render " + response.status);
+          return Buffer.from(await response.arrayBuffer());
+        };
+        const editedWav = await render();
+        const chooseMenuItem = async (label, itemId) => {
+          await clickText(cdp, "button.lg-menu-trigger", label);
+          await waitFor(cdp,
+            `document.querySelector('.lg-morph-shell:not(.closing) .lg-menu-item[data-menu-item-id="${itemId}"]') !== null`,
+            { timeout: 6000 });
+          await sleep(420);
+          let hit = null;
+          for (let attempt = 0; attempt < 12; attempt += 1) {
+            hit = await evaluate(cdp, `(() => {
+              const element = document.querySelector('.lg-menu-item[data-menu-item-id="${itemId}"]');
+              if (element === null) return { missing: true };
+              const rect = element.getBoundingClientRect();
+              const x = rect.x + rect.width / 2;
+              const y = rect.y + rect.height / 2;
+              const top = document.elementFromPoint(x, y);
+              return { x, y, hittable: top === element || (top !== null && element.contains(top)) };
+            })()`);
+            if (hit.missing === true || hit.hittable === true) break;
+            await sleep(120);
+          }
+          if (hit === null || hit.missing === true || hit.hittable !== true) {
+            throw new Error("menu item " + itemId + " is not clickable: " + JSON.stringify(hit));
+          }
+          await click(cdp, hit.x, hit.y);
+          await waitFor(cdp, "document.querySelector('.lg-menu-item') === null", { timeout: 6000 })
+            .catch(() => null);
+        };
+        await chooseMenuItem("编辑", "undo");
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 20_000 })
+          .catch(() => null);
+        let undone = null;
+        const undoDeadline = Date.now() + 20_000;
+        while (Date.now() < undoDeadline) {
+          undone = await projectGraph();
+          if (undone.nodes.find((node) => node.id === "m-high").parameters.decay === 0.18) break;
+          await sleep(200);
+        }
+        if (undone.nodes.find((node) => node.id === "m-high").parameters.decay !== 0.18) {
+          throw new Error("undo did not restore decay 0.18");
+        }
+        await chooseMenuItem("编辑", "redo");
+        let redone = null;
+        const redoDeadline = Date.now() + 20_000;
+        while (Date.now() < redoDeadline) {
+          redone = await projectGraph();
+          if (redone.nodes.find((node) => node.id === "m-high").parameters.decay === 0.6) break;
+          await sleep(200);
+        }
+        if (redone.nodes.find((node) => node.id === "m-high").parameters.decay !== 0.6) {
+          throw new Error("redo did not restore decay 0.6");
+        }
+        const redoWav = await render();
+        if (!redoWav.equals(editedWav)) throw new Error("redo render differs from the applied edit");
+        const recoverWav = await render();
+        if (!redoWav.equals(recoverWav)) throw new Error("render is not deterministic");
+        await screenshotNamed(cdp, shotsDir, "iterative-03-applied");
+        return "revision " + applied.before + "→" + applied.after
+          + "; 5 nodes kept; undo→0.18, redo→0.6; peak " + peak(pcm(redoWav).data);
+      });
+
+    // -- round 3: lower just the layer just edited ------------------------
+    await rec.run(group, "m3-05.edit-round3-gain",
+      "Round 3 lowers the same layer's gain, keeps the round-2 decay, and a discarded candidate leaves no trace",
+      async () => {
+        const instruction = "把刚才那层的音量降低一点，其他设置保持刚才的结果。";
+        const discarded = await sendEdit(instruction, GAIN_PLAN, [
+          { type: "parameter.set", nodeId: "m-high", parameterId: "gain", value: 0.25 },
+        ]);
+        await revealPanelBottom(cdp);
+        await clickWhenHittable(cdp,
+          `.draft-card[data-draft-id="${discarded.draftId}"] [data-action="discard"]`,
+          { text: "丢弃" });
+        const deadline = Date.now() + 15_000;
+        let states = [];
+        while (Date.now() < deadline) {
+          states = await projectEdits();
+          if (states[states.length - 1].status === "discarded") break;
+          await sleep(200);
+        }
+        if (states[states.length - 1].status !== "discarded") {
+          throw new Error("discard did not mark the edit: " + JSON.stringify(states.map((e) => e.status)));
+        }
+        const unchanged = (await projectGraph()).nodes.find((node) => node.id === "m-high");
+        if (unchanged.parameters.gain !== 0.45 || unchanged.parameters.decay !== 0.6) {
+          throw new Error("discarded draft changed the project: " + JSON.stringify(unchanged.parameters));
+        }
+        const edit = await sendEdit(instruction, GAIN_PLAN, [
+          { type: "parameter.set", nodeId: "m-high", parameterId: "gain", value: 0.25 },
+        ]);
+        await waitText(".draft-card", "m-high.gain", 15_000);
+        await applyDraftThroughUi(edit.draftId);
+        const graph = await projectGraph();
+        const high = graph.nodes.find((node) => node.id === "m-high");
+        if (high.parameters.gain !== 0.25 || high.parameters.decay !== 0.6) {
+          throw new Error("round 3 result: " + JSON.stringify(high.parameters));
+        }
+        const low = graph.nodes.find((node) => node.id === "m-low");
+        if (low.parameters.gain !== 0.7 || low.parameters.decay !== 0.55) {
+          throw new Error("round 3 touched the low layer: " + JSON.stringify(low.parameters));
+        }
+        if (graph.connections.length !== 5) throw new Error("connections changed in round 3");
+        const edits = await projectEdits();
+        if (edits[edits.length - 2].status !== "discarded" || edits[edits.length - 1].status !== "applied") {
+          throw new Error("edit statuses: " + JSON.stringify(edits.map((e) => e.status)));
+        }
+        await screenshotNamed(cdp, shotsDir, "iterative-04-round3");
+        return "candidate discarded (no trace), regenerated and applied: gain 0.45→0.25, decay kept 0.6, "
+          + "low layer untouched";
+      });
+
+    // -- round 4: add one low mechanical resonance layer -------------------
+    await rec.run(group, "m3-05.edit-round4-structure",
+      "Round 4 adds a real low-frequency layer into the shared mixer and keeps every existing sound",
+      async () => {
+        const instruction = "再加一点低频机械震动，让撞击更有重量。";
+        const edit = await sendEdit(instruction, ADD_PLAN, [
+          nodeOp("m-mech", "anae.modal-resonator", { frequency: 130, decay: 0.7, gain: 0.4 }),
+          wireOp("w-burst-mech", "m-burst", "m-mech", "audioIn"),
+          { type: "parameter.set", nodeId: "m-mix", parameterId: "inputs", value: 3 },
+          wireOp("w-mech-mix", "m-mech", "m-mix", "in3"),
+        ]);
+        if (edit.editType !== "structure") throw new Error("editType: " + edit.editType);
+        const impact = (edit.scopeCheck?.sharedImpact ?? []).find((item) => item.nodeId === "m-mix");
+        if (impact === undefined || impact.effect !== "additive" || impact.declared !== true) {
+          throw new Error("shared impact not reported: " + JSON.stringify(edit.scopeCheck?.sharedImpact));
+        }
+        await waitText(".draft-card", "m-mech", 15_000);
+        const graphBefore = await projectGraph();
+        const beforeNodes = new Map(graphBefore.nodes.map((node) => [node.id, node]));
+        await applyDraftThroughUi(edit.draftId);
+        const graph = await projectGraph();
+        const afterNodes = new Map(graph.nodes.map((node) => [node.id, node]));
+        if (!afterNodes.has("m-mech")) throw new Error("new layer node missing");
+        if (afterNodes.get("m-mix").parameters.inputs !== 3) {
+          throw new Error("mixer capacity: " + afterNodes.get("m-mix").parameters.inputs);
+        }
+        for (const [id, node] of beforeNodes) {
+          if (id === "m-mix") continue;
+          if (JSON.stringify(afterNodes.get(id)) !== JSON.stringify(node)) {
+            throw new Error("existing node changed in round 4: " + id);
+          }
+        }
+        const wires = new Set(graph.connections.map((item) => item.id));
+        if (!wires.has("w-mech-mix") || !wires.has("w-burst-mech")
+          || graph.connections.length !== 7) {
+          throw new Error("connections after round 4: " + JSON.stringify([...wires]));
+        }
+        if (edit.scopeCheck?.diff?.counts?.addedConnections !== 2) {
+          throw new Error("added connections: "
+            + JSON.stringify(edit.scopeCheck?.diff?.counts ?? null));
+        }
+        for (const wire of graphBefore.connections) {
+          if (!graph.connections.some((item) => JSON.stringify(item) === JSON.stringify(wire))) {
+            throw new Error("existing wire changed: " + wire.id);
+          }
+        }
+        if (JSON.stringify(graph.output) !== JSON.stringify(graphBefore.output)) {
+          throw new Error("output changed in round 4");
+        }
+        if ((await projectEdits()).length !== 4) throw new Error("expected 4 edit records");
+        await screenshotNamed(cdp, shotsDir, "iterative-05-round4");
+        return "added m-mech + 2 wires (burst→mech→mix, mixer inputs 2→3); existing nodes/wires unchanged; 4 edit records";
+      });
+
+    // -- save, close, reopen, continue editing ----------------------------
+    await rec.run(group, "m3-05.save-reopen-continue",
+      "Save stores the edit records, reopening restores graph + edits + plan, and editing continues after reopen",
+      async () => {
+        const projectFile = "m3-05-edit-" + Date.now() + ".soundgraph";
+        await sleep(500);
+        await evaluate(cdp, `window.__studioSaveProject(${JSON.stringify(projectFile)})`);
+        await waitFor(cdp,
+          `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 30_000 });
+        const savedId = await sessionId();
+        const saved = await getJson("/api/anae/v1/projects/" + savedId + "/project-history");
+        if (saved.ok !== true || saved.value.status.state !== "ok") {
+          throw new Error("history not saved: " + JSON.stringify(saved.error ?? saved.value?.status));
+        }
+        const records = saved.value.bundle.edits ?? [];
+        if (records.length !== 4) throw new Error("saved edit records: " + records.length);
+        const statuses = records.map((item) => item.status).join(",");
+        if (statuses !== "applied,discarded,applied,applied") {
+          throw new Error("saved edit statuses: " + statuses);
+        }
+        const serialized = JSON.stringify(records);
+        for (const forbidden of ["reasoning", "apiKey", "api_key", "authorization"]) {
+          if (serialized.includes(forbidden)) throw new Error("history persisted private field: " + forbidden);
+        }
+        const firstRecord = records[0];
+        if (firstRecord.scopeCheck?.passed !== true
+          || firstRecord.editPlan?.intent?.editType !== "parameter") {
+          throw new Error("edit record lost its plan/scope: " + JSON.stringify({
+            passed: firstRecord.scopeCheck?.passed, type: firstRecord.editPlan?.intent?.editType }));
+        }
+        if ((saved.value.bundle.drafts ?? []).filter((draft) => draft.mode === "edit").length !== 4) {
+          throw new Error("edit drafts not linked in history: "
+            + JSON.stringify((saved.value.bundle.drafts ?? []).map((draft) => draft.mode)));
+        }
+        const planRecord = (saved.value.bundle.plans ?? []).find((item) => item.plan);
+        if (planRecord === undefined) throw new Error("original plan record missing after save");
+        const savedUrl = await evaluate(cdp, "window.location.href");
+        if (!savedUrl.includes("project=")) throw new Error("saved project is not in the URL");
+        const chatCallsBefore = fake.chatRequests().length;
+        await navigate(cdp, savedUrl);
+        await waitFor(cdp,
+          "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+          { timeout: 40_000 });
+        await waitFor(cdp,
+          `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 30_000 });
+        await sleep(800);
+        const reopenedId = await sessionId();
+        const reopenedEdits = await getJson(
+          "/api/anae/v1/projects/" + reopenedId + "/agent/edits");
+        if (reopenedEdits.ok !== true || reopenedEdits.value.edits.length !== 4) {
+          throw new Error("reopened session lost the edit records: "
+            + JSON.stringify(reopenedEdits.error ?? reopenedEdits.value?.edits?.length));
+        }
+        const reopenedPlans = await getJson(
+          "/api/anae/v1/projects/" + reopenedId + "/agent/plans");
+        if (reopenedPlans.ok !== true || reopenedPlans.value.plans.length === 0) {
+          throw new Error("reopened session lost the original plan");
+        }
+        const reopenedGraph = (await getJson(
+          "/api/anae/v1/projects/" + reopenedId + "/graph")).value.graph;
+        const reopenedNodes = new Map(reopenedGraph.nodes.map((node) => [node.id, node]));
+        if (reopenedNodes.get("m-high").parameters.decay !== 0.6
+          || reopenedNodes.get("m-high").parameters.gain !== 0.25
+          || !reopenedNodes.has("m-mech")) {
+          throw new Error("reopened graph lost the edits: "
+            + JSON.stringify(reopenedNodes.get("m-high")?.parameters));
+        }
+        if (fake.chatRequests().length !== chatCallsBefore) {
+          throw new Error("reopening the project called the model again");
+        }
+        const continuePlan = {
+          schemaVersion: "1.0",
+          intent: { summary: "重开后继续把高频层音量调低一点", editType: "parameter" },
+          targets: { parameters: [{ nodeId: "m-high", parameterId: "gain",
+            change: "lower", expectedValue: 0.2, reason: "再低一点" }] },
+          preserve: { layers: [{ layerId: "metal-low", reason: "保留低频层" }] },
+          sharedImpact: [],
+        };
+        const continued = await sendEdit("重开后再把高频层音量调低一点，其他保持。",
+          continuePlan, [{ type: "parameter.set", nodeId: "m-high", parameterId: "gain", value: 0.2 }]);
+        if (continued.status !== "validated") throw new Error("continued edit status: " + continued.status);
+        await applyDraftThroughUi(continued.draftId);
+        const finalGraph = await projectGraph();
+        const finalNodes = new Map(finalGraph.nodes.map((node) => [node.id, node]));
+        if (finalNodes.get("m-high").parameters.gain !== 0.2
+          || finalNodes.get("m-high").parameters.decay !== 0.6
+          || !finalNodes.has("m-mech")) {
+          throw new Error("continued edit lost earlier changes: "
+            + JSON.stringify(finalNodes.get("m-high")?.parameters));
+        }
+        const finalEdits = await projectEdits();
+        if (finalEdits.length !== 5 || finalEdits[4].status !== "applied") {
+          throw new Error("edit records after continue: "
+            + JSON.stringify(finalEdits.map((item) => item.status)));
+        }
+        await screenshotNamed(cdp, shotsDir, "iterative-06-reopened-continued");
+        return "saved 4 edit records + 4 edit drafts + plan; reopened restored graph/edits/plan without a model call; "
+          + "continued edit applied (gain 0.2, decay kept 0.6, m-mech kept)";
+      });
+  } finally {
+    await fake.close();
+  }
+}
+
 const isolatedScenarios = {
     basic: scenarioBasic,
     connections: scenarioWire,
@@ -6399,6 +7122,7 @@ const isolatedScenarios = {
   agent: scenarioAgent,
   "agent-draft": scenarioAgentDraft,
   "sound-planning": scenarioSoundPlanning,
+  "iterative-editing": scenarioIterativeEditing,
   };
   const knownScenarios = ["smoke", "studio", "ui", "all", ...Object.keys(isolatedScenarios)];
   if (!knownScenarios.includes(scenario)) {
@@ -6503,6 +7227,17 @@ const isolatedScenarios = {
       screenshots = names.filter((name) => name.endsWith(".png")).sort().map((name) => join(shotsDir, name));
     } catch {
       screenshots = [];
+    }
+    // Scenario-owned screenshots live under <out>/fixtures/shots; include them
+    // so the report lists the evidence this run actually produced.
+    try {
+      const scenarioShots = join(out, "fixtures", "shots");
+      const extra = (await readdir(scenarioShots))
+        .filter((name) => name.endsWith(".png")).sort()
+        .map((name) => join(scenarioShots, name));
+      screenshots = [...new Set([...screenshots, ...extra])];
+    } catch {
+      // no scenario shots for this run
     }
 
     recorder.setScenario(scenario);

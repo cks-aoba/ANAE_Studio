@@ -1,6 +1,8 @@
 # ANAE Studio 当前状态
 
-2026-12-14 · **M3-04a 独立复验通过，M3-04 技术验收通过（I-019 至 I-021 已关闭）**。M3-03 技术验收通过；M3-02g（I-013）已通过定向复验；M3-02f（I-010）与 M3-03a（I-011）保持通过。
+2026-12-14 · **M3-05 独立验收未通过，待 M3-05a 修复历史清空与上下文隔离**。M3-04a 独立复验通过，M3-04 技术验收通过（I-019 至 I-021 已关闭）；M3-03 技术验收通过；M3-02g（I-013）已通过定向复验；M3-02f（I-010）与 M3-03a（I-011）保持通过。
+
+2026-12-14 · [M3-05 交付报告](development/m3-05-iterative-editing.md) · [新前端对接材料](development/m3-05-frontend-handoff.md) · [SoundEditPlan 契约](contracts/sound-edit-plan.md) · [ADR 0014](adr/0014-iterative-local-editing.md)
 
 2026-12-14 · [M3-04a 返修报告](development/m3-04a-sound-planning-repair.md) · [M3-04 交付报告](development/m3-04-sound-planning.md) · [SoundPlan 契约](contracts/sound-plan.md) · [ADR 0013](adr/0013-sound-plan-driven-authoring.md)
 
@@ -25,10 +27,13 @@ M3-02 两个关键缺陷已按真实 HTTP 反例修复并自测；M3-03 受控�
 
 | M3-04a | 映射与 Schema 定向返修：映射改为逐项核对真实候选图（模块版本、参数值、包络点、连线两端端口、输出端点、音频通路），共享路径差异降级依赖声层；差异进入同一次修复预算并重检，耗尽后如实 `partial`；历史 Schema 与真实序列化对齐（`plans`/`fileSha256`/`message.draft`/完整草稿），计划正文引用版本化契约；`preview-apply` 判定为自动化缺陷并修正脚本。Programmer 自测：Python 1014 运行 1013 通过 1 跳过，Node 856 通过，浏览器 sound-planning 10/10（两种分辨率）、agent-draft 13/13、agent 26/27（既有 I-001）。I-019/020 已修复，I-021 已判定。真实模型与听评未验证。 |
 
+| M3-05 | Iterative Editing：SoundEditPlan 契约与宿主校验、语义差异与授权范围/保留/共享/锁核对、静态影响预检、受限局部操作（含 `node.remove`/`connection.remove`，仅编辑模式）、同一次修复预算（含不可试听修复）、候选可试听探测、A/B 预览 `side`、`edit.*` 加性事件、`edits[]` 历史与保存合并（原计划正文/`appliedRevision` 不变、映射按当前图重算）、路由 `mode` 与任务 `mode`、`GET /agent/edits`。Programmer 自测：Python 1088 运行 1087 通过 1 跳过（iterative-edit 74、sound-plan 131 等），Node 862 通过，构建通过；浏览器 `iterative-editing` 7/7、`sound-planning` 11/11、`agent-draft` 13/13；真实音频对照与前后差异见报告。旧前端未改动（含最小适配说明）；真实模型与听评未验证；新前端未联调。 |
+
 ## 本轮能力边界
 
 - 动态声音**设计**可以完整表达（RPM/Throttle/Load、Material/Speed/Weight、WindSpeed/RainIntensity、事件、状态），但外部参数绑定、外部事件与状态机在受限操作集内仍为 `unsupported`，UI 标「待实现」并给原因；真正的运行时控制留给 M3-10 与 M6。
 - 计划是设计目标，不是测量结果。真实音频分析与听感评价属 M3-06 / M3-07。
 - 真实模型（BYOK 云端 / 第三方本地）未获得授权凭据，本轮未运行；模拟 Provider 只证明流程。
+- M3-05 局部编辑不支持整图替换、时间线事件修改、模块替换与工程层移动；动态控制仍 `unsupported`；旧 Studio 只展示草稿差异标签与计划卡映射状态，前后值/保留结果/A-B/澄清/编辑历程由新前端按交接材料接入。
 
 产品及 SDK 0.3.0，SoundGraph 0.2.0，工程 v4，HTTP v1，执行协议 `anae-execution/1`。详见[版本规则](versioning.md)。

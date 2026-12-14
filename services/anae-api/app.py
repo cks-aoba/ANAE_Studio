@@ -168,6 +168,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     from anae_agent import programming as sdk_programming
     from anae_agent import planning as sound_planning
     from anae_agent import soundplan
+    from anae_agent import editplan
     from anae_agent.history import HistoryError
     from anae_sdk import create_sdk
     from anae_sdk.module_catalog import DEFAULT_CATALOG, load_module_catalog
@@ -206,6 +207,18 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     # project file.
     project_plans: Dict[str, Dict[str, Any]] = {}
     plans_lock = threading.RLock()
+    # M3-05: iterative-edit records (one per edit run). The draft keeps the
+    # operations/code/execution; the edit record keeps intent, plan, revisions
+    # and the host's real scope verdict. Persistence is ``edits[]`` in the
+    # project history bundle, merged on save so the frozen M3-04 frontend does
+    # not have to send it.
+    project_edits: Dict[str, Dict[str, Any]] = {}
+    edits_lock = threading.RLock()
+    # M3-05: the router classifies create vs edit. The Studio's frozen frontend
+    # only forwards the instruction, so the route decision is remembered briefly
+    # and matched by (session, instruction) when the draft task starts.
+    pending_routes: Dict[tuple, Dict[str, Any]] = {}
+    routes_lock = threading.RLock()
     draft_tasks: Dict[str, Dict[str, Any]] = {}
     draft_tasks_lock = threading.RLock()
     # M2.5-08a: one authoritative open/save session per canonical project path.
@@ -972,6 +985,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         bundle = body.get("bundle")
         if not isinstance(bundle, dict):
             return _bad_request("history needs a bundle object.")
+        # M3-05: persist iterative-edit records (and stamp the draft links) even
+        # though the frozen M3-04 frontend does not send ``edits`` itself.
+        bundle = merge_history_edits(entry, bundle)
         expected_saved_at = body.get("expectedSavedAt")
         if expected_saved_at is not None and not isinstance(expected_saved_at, str):
             return _bad_request("expectedSavedAt must be a string or null.")
@@ -1115,6 +1131,212 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return None
         return record["plan"]
 
+    # -- M3-05: iterative edit records and create/edit routing -----------
+
+    _EDIT_HISTORY_KEYS = (
+        "editId", "conversationId", "draftId", "status", "createdAt", "updatedAt",
+        "baseGraphRevision", "appliedRevision", "appliedAt", "instruction",
+        "summary", "editType", "planId", "editPlan", "scopeCheck", "model",
+        "provider", "usage", "latencyMs",
+    )
+
+    def trim_edits() -> None:
+        with edits_lock:
+            if len(project_edits) <= 60:
+                return
+            for edit_id in list(project_edits)[:len(project_edits) - 60]:
+                project_edits.pop(edit_id, None)
+
+    def remember_edit(record: Dict[str, Any]) -> None:
+        with edits_lock:
+            project_edits[record["editId"]] = record
+        trim_edits()
+
+    def update_edit_status(edit_id: Any, status: str, **fields: Any) -> Optional[dict]:
+        """Advance an edit's lifecycle. Only the host ever writes these fields."""
+
+        if not isinstance(edit_id, str) or not edit_id:
+            return None
+        with edits_lock:
+            record = project_edits.get(edit_id)
+            if record is None:
+                return None
+            if record.get("status") in ("applied", "discarded", "expired") \
+                    and status == "validated":
+                return record
+            record["status"] = status
+            for key in ("appliedRevision", "appliedAt", "draftId"):
+                if key in fields:
+                    record[key] = fields[key]
+            record["updatedAt"] = _iso_now()
+            plan = record.get("editPlan")
+            if isinstance(plan, dict):
+                plan["status"] = status
+                if "appliedRevision" in fields:
+                    plan["appliedRevision"] = fields["appliedRevision"]
+                if "appliedAt" in fields:
+                    plan["appliedAt"] = fields["appliedAt"]
+            return record
+
+    def edit_history_records(session_id: str) -> list:
+        """In-memory edit records of one session, in history-record shape."""
+
+        with edits_lock:
+            records = [{key: record.get(key) for key in _EDIT_HISTORY_KEYS}
+                       for record in project_edits.values()
+                       if record.get("sessionId") == session_id]
+        records.sort(key=lambda item: str(item.get("createdAt") or ""))
+        return records
+
+    def saved_edits(session: Any) -> list:
+        """Edits stored in this project's history bundle (survive a restart)."""
+
+        path = getattr(session, "path", None)
+        if not isinstance(path, str) or not path:
+            return []
+        try:
+            snapshot = project_history.snapshot_for_api(
+                path, session.revision().get("graphId"))
+        except Exception:  # noqa: BLE001 - a broken history never breaks the API
+            return []
+        if (snapshot.get("status") or {}).get("state") != "ok":
+            return []
+        return [item for item in ((snapshot.get("bundle") or {}).get("edits") or [])
+                if isinstance(item, dict)]
+
+    def merge_history_edits(entry: dict, bundle: dict) -> dict:
+        """Merge this project's edit records into a history bundle before write.
+
+        The frozen M3-04 frontend builds the bundle from what it knows; it sends
+        drafts and plans but not ``edits``. To persist iterative edits without
+        touching the frontend, the server unions (a) edits the client sent,
+        (b) edits already on disk, and (c) this session's live edit records
+        (newest wins), attaches ``editId`` to the matching drafts, and appends
+        the edit drafts the client did not send. No model data is invented: all
+        records were produced by the host on this project.
+        """
+
+        session = entry["session"]
+        session_id = session.session_id
+        merged: Dict[str, dict] = {}
+        for item in (bundle.get("edits") if isinstance(bundle.get("edits"), list)
+                     else []) or []:
+            if isinstance(item, dict) and isinstance(item.get("editId"), str):
+                merged[item["editId"]] = item
+        for item in saved_edits(session):
+            if isinstance(item.get("editId"), str):
+                merged[item["editId"]] = item
+        for record in edit_history_records(session_id):
+            if isinstance(record.get("editId"), str):
+                merged[record["editId"]] = record
+        records = sorted(merged.values(),
+                         key=lambda item: str(item.get("createdAt") or ""))
+        if len(records) > project_history.MAX_EDITS:
+            records = records[-project_history.MAX_EDITS:]
+        result = dict(bundle)
+        result["edits"] = records
+        # The frozen M3-04 frontend ties the plan card's lifecycle to the live
+        # plan, so applying/discarding an *edit* draft rewrites the original
+        # plan record's status/draftId/appliedRevision. Restore the original
+        # plan's own lifecycle from the host's in-memory record while keeping the
+        # client's re-evaluated mapping (which describes the current graph). The
+        # edit records carry the edit lifecycle; the plan body stays immutable.
+        with plans_lock:
+            memory_plans = {
+                plan_id: record for plan_id, record in project_plans.items()
+                if record.get("sessionId") == session_id}
+        raw_plans = bundle.get("plans")
+        if isinstance(raw_plans, list) and memory_plans:
+            normalized_plans = []
+            for item in raw_plans:
+                if not isinstance(item, dict):
+                    normalized_plans.append(item)
+                    continue
+                plan_id = item.get("planId")
+                memory = memory_plans.get(plan_id) if isinstance(plan_id, str) else None
+                if memory is None:
+                    normalized_plans.append(item)
+                    continue
+                memory_plan = memory.get("plan") or {}
+                fixed = dict(item)
+                for key in ("draftId", "status", "appliedRevision", "appliedAt"):
+                    if key in memory_plan:
+                        fixed[key] = memory_plan[key]
+                if fixed.get("mapping") is None and memory_plan.get("mapping") is not None:
+                    fixed["mapping"] = memory_plan["mapping"]
+                normalized_plans.append(fixed)
+            result["plans"] = normalized_plans
+        raw_drafts = bundle.get("drafts")
+        drafts = list(raw_drafts) if isinstance(raw_drafts, list) else []
+        known = {draft.get("draftId") for draft in drafts if isinstance(draft, dict)}
+        with drafts_lock:
+            memory_drafts = {
+                draft_id: record for draft_id, record in project_drafts.items()
+                if record.get("sessionId") == session_id
+                and record.get("mode") == "edit"}
+        for edit in records:
+            draft_id = edit.get("draftId")
+            if not isinstance(draft_id, str) or not draft_id:
+                continue
+            stamped = False
+            for draft in drafts:
+                if isinstance(draft, dict) and draft.get("draftId") == draft_id:
+                    draft["editId"] = edit["editId"]
+                    draft["mode"] = "edit"
+                    stamped = True
+            if stamped or draft_id in known:
+                continue
+            record = memory_drafts.get(draft_id)
+            if record is None:
+                continue
+            drafts.append({
+                "draftId": record["draftId"],
+                "conversationId": record.get("conversationId"),
+                "baseGraphRevision": record.get("baseGraphRevision"),
+                "status": record.get("status"),
+                "createdAt": record.get("createdAt"),
+                "summary": record.get("summary") or "",
+                "operationCount": record.get("operationCount") or 0,
+                "code": record.get("code"),
+                "diagnostics": [],
+                "instruction": record.get("instruction") or "",
+                "operations": record.get("operations") or [],
+                "draftGraphRevision": record.get("draftGraphRevision"),
+                "model": record.get("model"),
+                "provider": record.get("provider"),
+                "usage": record.get("usage"),
+                "latencyMs": record.get("latencyMs"),
+                "execution": record.get("execution"),
+                "planId": (record.get("plan") or {}).get("planId"),
+                "mode": "edit",
+                "editId": edit["editId"],
+            })
+            known.add(draft_id)
+        if isinstance(raw_drafts, list) and drafts:
+            result["drafts"] = drafts
+        return result
+
+    def remember_pending_route(session_id: str, instruction: str,
+                               mode: Any) -> None:
+        if mode not in ("create", "edit"):
+            return
+        key = (session_id, instruction.strip())
+        with routes_lock:
+            pending_routes[key] = {"mode": mode, "at": time.time()}
+            while len(pending_routes) > 100:
+                pending_routes.pop(next(iter(pending_routes)))
+
+    def resolve_route_mode(session_id: str, instruction: str) -> Optional[str]:
+        key = (session_id, instruction.strip())
+        with routes_lock:
+            item = pending_routes.get(key)
+            if item is None:
+                return None
+            if time.time() - float(item.get("at") or 0) > 120.0:
+                pending_routes.pop(key, None)
+                return None
+            return item.get("mode")
+
     def _failure_code_for(outcome: Any) -> str:
         stop = getattr(outcome, "stop_reason", "")
         diagnostics = list(getattr(outcome, "diagnostics", []) or [])
@@ -1128,6 +1350,47 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "crash": "EXECUTION_CRASHED",
             "result_mismatch": "EXECUTION_RESULT_MISMATCH",
         }.get(stop, "DRAFT_FAILED")
+
+    def _candidate_render_probe(document: Any) -> Optional[dict]:
+        """M3-05: an edit candidate must be renderable before it becomes a draft.
+
+        The isolated build validates the graph; the native engine additionally
+        requires every audio node to have a real source (for example a
+        resonator cannot be left with an unconnected audio input). A draft that
+        cannot be auditioned is not a finished local edit, so the host probes a
+        throw-away render (never the project) and feeds the failure back into the
+        repair budget. Returns ``{"code","message"}`` when the candidate cannot
+        render, else ``None``.
+        """
+
+        if not isinstance(document, Mapping):
+            return {"code": "EDIT_RENDER_FAILED", "message": "候选工程文档不可用，无法试听。"}
+        try:
+            created = sdk.create_session(document)
+        except Exception as error:  # noqa: BLE001 - reported, never fatal
+            return {"code": "EDIT_RENDER_FAILED",
+                    "message": f"候选工程无法加载：{error}"}
+        if not created.get("ok"):
+            error = created.get("error") or {}
+            return {"code": "EDIT_RENDER_FAILED",
+                    "message": str(error.get("message") or "候选工程无法加载，不能试听。")}
+        probe = created["value"]
+        try:
+            rendered = probe.preview(duration_seconds=0.05, sample_rate=8000,
+                                     channels=1)
+        except Exception as error:  # noqa: BLE001 - reported, never fatal
+            return {"code": "EDIT_RENDER_FAILED",
+                    "message": f"候选工程渲染失败：{error}"}
+        finally:
+            try:
+                sdk.close_session(probe.session_id)
+            except Exception:  # pragma: no cover - close must never mask the result
+                pass
+        if not rendered.get("ok"):
+            error = rendered.get("error") or {}
+            return {"code": "EDIT_RENDER_FAILED",
+                    "message": str(error.get("message") or "候选工程无法渲染出声音。")}
+        return None
 
     def _plan_stage(ctx: Mapping[str, Any], *, emit: Any = None,
                     cancel_event: Any = None) -> Dict[str, Any]:
@@ -1282,6 +1545,275 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "createdAt": created_at, "latencyMs": elapsed,
                 "validationMs": elapsed}
 
+    def _edit_stage(ctx: Mapping[str, Any], *, emit: Any = None,
+                    cancel_event: Any = None) -> Dict[str, Any]:
+        """M3-05: the single local-edit planning step on an existing project.
+
+        The live graph is the source of truth. The latest *applied* SoundPlan is
+        only a targeting hint and its mapping is re-evaluated against the live
+        graph, so a manual edit made in between is never overwritten by a stale
+        plan. The model returns a SoundEditPlan; the host validates it, blocks
+        on locked targets / preserved-layer conflicts, or reports a clarification
+        request instead of writing anything. At most one dedicated model call.
+        """
+
+        def send(event_type: str, payload: dict) -> None:
+            if callable(emit):
+                emit(event_type, payload)
+
+        instruction = ctx["instruction"]
+        catalog = ctx["catalog"]
+        graph = ctx["graph"]
+        revision = ctx["revision"]
+        base_revision = ctx["base_revision"]
+        session = ctx["session"]
+        session_id = ctx["session_id"]
+        started = time.monotonic()
+        edit_id = "edit-" + uuid.uuid4().hex[:16]
+        request_id = "req-" + uuid.uuid4().hex[:16]
+        created_at = _iso_now()
+
+        # -- current design context: latest applied plan, re-mapped live -----
+        applied_plan = None
+        mapping = None
+        stale_plan = False
+        plans: Dict[str, dict] = {}
+        for plan in saved_plans(session) + session_plans(session_id):
+            plan_id = plan.get("planId")
+            if isinstance(plan_id, str) and plan_id:
+                plans[plan_id] = plan
+        applied = [plan for plan in plans.values() if plan.get("status") == "applied"]
+        applied.sort(key=lambda item: str(item.get("appliedAt")
+                                          or item.get("createdAt") or ""))
+        if applied:
+            applied_plan = applied[-1]
+            try:
+                mapping = soundplan.map_plan_to_graph(
+                    applied_plan, graph, catalog=catalog, checked_at=_iso_now())
+            except Exception:  # noqa: BLE001 - a hint never breaks the edit
+                mapping = None
+            stored = applied_plan.get("mapping")
+            stored_stale = bool(
+                isinstance(stored, Mapping)
+                and stored.get("graphRevision") is not None
+                and stored.get("graphRevision") != revision.get("graphRevision"))
+            # A manual edit since the plan was applied shows up as a real
+            # difference between the re-evaluated mapping and the plan; the
+            # model must see that the plan is only a hint, never the baseline.
+            live_differences = (soundplan.mapping_differences(mapping)
+                                if mapping is not None else [])
+            stale_plan = stored_stale or bool(live_differences)
+        last_edit = None
+        # Include edit records restored from the saved history, so "刚才那层"
+        # still resolves after a close/reopen; the in-memory record wins.
+        edit_index: Dict[str, dict] = {}
+        for item in saved_edits(session):
+            if isinstance(item.get("editId"), str):
+                edit_index[item["editId"]] = item
+        for item in edit_history_records(session_id):
+            if isinstance(item.get("editId"), str):
+                edit_index[item["editId"]] = item
+        edits = sorted(edit_index.values(),
+                       key=lambda item: str(item.get("createdAt") or ""))
+        if edits:
+            last = edits[-1]
+            body = last.get("editPlan") if isinstance(last.get("editPlan"), Mapping) else {}
+            last_edit = {
+                "editId": last.get("editId"), "summary": last.get("summary"),
+                "editType": last.get("editType"), "status": last.get("status"),
+                "targets": body.get("targets"), "preserve": body.get("preserve"),
+            }
+        recent: list = []
+        conversation_id = ctx.get("conversation_id")
+        if isinstance(conversation_id, str) and conversation_id:
+            try:
+                recent = list(agent.conversation(conversation_id).get("messages") or [])
+            except Exception:  # noqa: BLE001 - stale conversation has no history
+                recent = []
+        send("edit.started", {
+            "stage": "edit", "label": "读取当前工程并理解本轮修改意图",
+            "attempt": 1, "editId": edit_id,
+            "requestText": instruction,
+            "graphRevision": revision.get("graphRevision"),
+            "baseGraphRevision": base_revision.get("graphRevision"),
+            "nodeCount": len(graph.get("nodes") or []),
+            "hasAppliedPlan": applied_plan is not None,
+            "appliedPlanId": (applied_plan or {}).get("planId"),
+            "planStale": stale_plan, "hasPreviousEdit": last_edit is not None,
+            "planDifferences": [item.get("id") for item in
+                                (soundplan.mapping_differences(mapping)
+                                 if mapping is not None else [])],
+            "durationMs": int((time.monotonic() - started) * 1000)})
+
+        prompt_started = time.monotonic()
+        messages = sound_planning.build_edit_plan_prompt(
+            instruction, catalog, graph, revision=revision,
+            applied_plan=applied_plan, mapping=mapping, last_edit=last_edit,
+            recent_messages=recent, plan_stale=stale_plan)
+        send("model.requested", {
+            "stage": "model", "phase": "edit-plan",
+            "label": "请求模型制定局部编辑计划", "attempt": 1,
+            "durationMs": int((time.monotonic() - prompt_started) * 1000)})
+        model_started = time.monotonic()
+        generated = agent.generate_once(
+            messages, profile_id=ctx.get("profile_id"), max_tokens=1_800,
+            temperature=0.1, cancel_event=cancel_event,
+            provider_ref=ctx.get("provider_ref") or {})
+        if cancel_event is not None and cancel_event.is_set():
+            raise sdk_programming.ProgrammingError("CANCELLED", "局部编辑已取消。")
+        usage = generated.get("usage") or {}
+        usage_total = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+        for key in usage_total:
+            value = usage.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                usage_total[key] = value
+        send("model.completed", {
+            "stage": "model", "phase": "edit-plan", "label": "模型已返回局部编辑计划",
+            "attempt": 1, "editId": edit_id,
+            "model": generated.get("model"), "provider": generated.get("provider"),
+            "latencyMs": generated.get("latencyMs"), "usage": usage,
+            "durationMs": int((time.monotonic() - model_started) * 1000)})
+
+        try:
+            reply = sound_planning.parse_edit_plan_reply(generated.get("content") or "")
+        except sound_planning.PlanningError as error:
+            send("edit.plan.failed", {
+                "stage": "edit", "label": "模型输出不是可用的编辑计划",
+                "error": {"code": error.code, "message": error.message},
+                "diagnostics": error.diagnostics})
+            raise sdk_programming.ProgrammingError(
+                "EDIT_PLAN_INVALID", error.message,
+                diagnostics=error.diagnostics) from None
+        try:
+            canonical = editplan.validate_edit_plan(
+                reply["editPlan"], catalog=catalog, graph=graph,
+                applied_plan=applied_plan)
+        except editplan.EditPlanError as error:
+            send("edit.plan.failed", {
+                "stage": "edit", "label": "编辑计划未通过宿主校验",
+                "error": error.to_dict(), "diagnostics": error.diagnostics})
+            raise sdk_programming.ProgrammingError(
+                error.code, error.message,
+                diagnostics=error.diagnostics) from None
+
+        clarification = canonical.get("clarification")
+        if isinstance(clarification, Mapping) and clarification.get("needed"):
+            question = str(clarification.get("question") or "请说明要修改哪个声音对象。")
+            send("edit.clarification", {
+                "stage": "edit", "label": "需要澄清修改目标", "editId": edit_id,
+                "question": question,
+                "candidates": clarification.get("candidates") or [],
+                "summary": (canonical.get("intent") or {}).get("summary"),
+                "graphRevision": revision.get("graphRevision"),
+                "written": False})
+            raise sdk_programming.ProgrammingError(
+                "EDIT_CLARIFICATION", question,
+                diagnostics=[{
+                    "severity": "info", "code": "EDIT_CLARIFICATION",
+                    "path": "$.clarification", "message": question,
+                    "suggestion": "请说明要修改的声层或节点；本次没有写入工程。",
+                    "repairable": False}])
+
+        plan = editplan.bind_edit_identity(
+            canonical,
+            identity={
+                "editId": edit_id, "createdAt": created_at, "status": "validated",
+                "sessionId": session_id, "graphId": base_revision.get("graphId"),
+                "fileName": (Path(session.path).name
+                             if isinstance(getattr(session, "path", None), str)
+                             and session.path else None),
+                "conversationId": conversation_id, "requestId": request_id,
+                "taskId": ctx.get("task_id"), "runId": None,
+                "baseGraphRevision": base_revision.get("graphRevision"),
+                "baseDefinitionRevision": base_revision.get("definitionRevision"),
+                "draftId": None, "appliedRevision": None, "appliedAt": None,
+            },
+            model={"model": generated.get("model"),
+                   "provider": generated.get("provider"),
+                   "route": "edit-plan",
+                   "latencyMs": generated.get("latencyMs"),
+                   "usage": usage, "synthetic": usage.get("synthetic")},
+            applied_plan_id=(applied_plan or {}).get("planId"))
+        plan["intent"]["requestText"] = sound_planning.edit_request_text(instruction)
+        # Non-blocking honesty notes: a static parameter that is currently driven
+        # by an envelope may not change the audible result.
+        target_envelopes = {(str(item.get("nodeId")), str(item.get("parameterId")))
+                            for item in (plan.get("targets") or {}).get("envelopes") or []}
+        notes = []
+        for item in (plan.get("targets") or {}).get("parameters") or []:
+            node_id = str(item.get("nodeId"))
+            parameter_id = str(item.get("parameterId"))
+            node = next((candidate for candidate in graph.get("nodes") or []
+                         if isinstance(candidate, Mapping)
+                         and candidate.get("id") == node_id), None)
+            if node is None:
+                continue
+            if (node.get("envelopes") or {}).get(parameter_id) is None:
+                continue
+            if (node_id, parameter_id) in target_envelopes:
+                continue
+            notes.append({
+                "code": "EDIT_PARAMETER_UNDER_ENVELOPE",
+                "nodeId": node_id, "parameterId": parameter_id,
+                "message": (f"参数 {node_id}.{parameter_id} 当前由包络自动化控制；"
+                            f"只改静态值可能不会改变听感，如需改变请同时调整包络。"),
+            })
+
+        send("edit.targets.located", {
+            "stage": "edit", "label": "已定位修改目标", "editId": edit_id,
+            "targets": editplan.targets_summary(plan),
+            "intent": {"summary": plan["intent"].get("summary"),
+                       "editType": plan["intent"].get("editType")},
+            "preserve": plan.get("preserve"),
+            "sharedImpact": plan.get("sharedImpact")})
+        preview = editplan.preview_impact(graph, plan, applied_plan=applied_plan)
+        send("edit.dependencies.checked", {
+            "stage": "edit", "label": "已核对锁定与共享依赖",
+            "editId": edit_id, "blocked": bool(preview.get("blocked")),
+            "blockers": preview.get("blockers") or [],
+            "affectedPlanLayers": preview.get("affectedPlanLayers") or [],
+            "affectedGraphLayers": preview.get("affectedGraphLayers") or [],
+            "otherAffectedPlanLayers": preview.get("otherAffectedPlanLayers") or [],
+            "sharedCandidates": preview.get("sharedCandidates") or [],
+            "additiveSharedNodes": preview.get("additiveSharedNodes") or []})
+        blockers = preview.get("blockers") or []
+        if blockers:
+            first = blockers[0]
+            diagnostics = [{
+                "severity": "error", "code": str(item.get("code")),
+                "path": "$.targets", "message": str(item.get("message")),
+                "suggestion": ("改用只属于目标声层的节点，或新增独立节点/总线；"
+                               "不要改动用户要求保留的共享路径。"
+                               if item.get("code") == "EDIT_SHARED_IMPACT_ON_PRESERVED"
+                               else "把被修改的共享节点写入 sharedImpact 并说明影响，"
+                                    "或改用只属于目标声层的节点。"),
+                "target": str(item.get("target") or ""), "repairable": True,
+            } for item in blockers]
+            raise sdk_programming.ProgrammingError(
+                str(first.get("code") or "EDIT_SCOPE_BLOCKED"),
+                str(first.get("message") or "本次修改会影响要求保留的声层。"),
+                diagnostics=diagnostics)
+
+        send("edit.plan.created", {
+            "stage": "edit", "label": "局部编辑计划已通过校验", "editId": edit_id,
+            "editPlan": plan, "summary": plan["intent"].get("summary"),
+            "editType": plan["intent"].get("editType"),
+            "targets": editplan.targets_summary(plan),
+            "preserve": plan.get("preserve"),
+            "sharedImpact": plan.get("sharedImpact"),
+            "notes": notes,
+            "durationMs": int((time.monotonic() - started) * 1000)})
+        elapsed = int((time.monotonic() - started) * 1000)
+        return {
+            "editId": edit_id, "editPlan": plan, "appliedPlan": applied_plan,
+            "appliedPlanMapping": mapping, "planStale": stale_plan,
+            "notes": notes,
+            "source": "model", "calls": 1, "usage": usage_total,
+            "requestId": request_id, "createdAt": created_at,
+            "latencyMs": elapsed, "validationMs": 0,
+            "preview": preview,
+        }
+
     def _run_draft_pipeline(entry: dict, body: dict, *, task_id: str,
                             emit: Any, cancel_event: Any) -> dict:
         """Model -> validation -> isolated execution, with bounded auto-repair.
@@ -1293,11 +1825,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         session_id = session.session_id
         instruction = body["instruction"].strip()
         profile_id = body.get("profileId")
+        mode = body.get("mode")
+        if mode not in ("create", "edit"):
+            mode = "create"
+        is_edit = mode == "edit"
         started = time.monotonic()
         started_iso = _iso_now()
         emit("draft.started", {
             "stage": "started", "label": "准备工程上下文", "attempt": 1,
-            "taskId": task_id, "startedAt": started_iso})
+            "taskId": task_id, "startedAt": started_iso, "mode": mode})
 
         context_started = time.monotonic()
         with session_lock(entry):
@@ -1323,23 +1859,55 @@ def create_app(*, module_catalog_path: Optional[str] = None,
 
         # -- M3-04: one validated SoundPlan before any graph operation -----
         # The plan is an input of the build, not a description written after it.
+        # M3-05: an edit on an existing project is planned as a *local*
+        # SoundEditPlan instead; the applied SoundPlan is only a targeting hint.
         planning_started = time.monotonic()
-        plan_stage = _plan_stage({
-            "instruction": instruction, "catalog": catalog, "graph": graph,
-            "revision": revision, "base_revision": base_revision,
-            "session": session, "session_id": session_id,
-            "conversation_id": body.get("conversationId"),
-            "task_id": task_id, "profile_id": profile_id,
-            "provider_ref": body.get("_providerRef") or {},
-            "candidate_plan": body.get("candidatePlan"),
-        }, emit=emit, cancel_event=cancel_event)
-        plan = plan_stage["plan"]
-        plan_source = plan_stage["source"]
-        planning_calls = plan_stage["calls"]
-        planning_usage = plan_stage["usage"]
-        plan_validation_ms = plan_stage["validationMs"]
-        plan_request_id = plan_stage["requestId"]
-        plan_created_at = plan_stage["createdAt"]
+        edit_stage: Optional[dict] = None
+        plan: Optional[dict] = None
+        edit_plan: Optional[dict] = None
+        applied_plan: Optional[dict] = None
+        pre_edit_mapping: Optional[dict] = None
+        plan_source = "edit"
+        planning_calls = 0
+        planning_usage = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+        plan_validation_ms = 0
+        plan_request_id = None
+        plan_created_at = _iso_now()
+        if is_edit:
+            edit_stage = _edit_stage({
+                "instruction": instruction, "catalog": catalog, "graph": graph,
+                "revision": revision, "base_revision": base_revision,
+                "session": session, "session_id": session_id,
+                "conversation_id": body.get("conversationId"),
+                "task_id": task_id, "profile_id": profile_id,
+                "provider_ref": body.get("_providerRef") or {},
+            }, emit=emit, cancel_event=cancel_event)
+            edit_plan = edit_stage["editPlan"]
+            applied_plan = edit_stage["appliedPlan"]
+            pre_edit_mapping = edit_stage["appliedPlanMapping"]
+            plan = applied_plan
+            planning_calls = edit_stage["calls"]
+            planning_usage = edit_stage["usage"]
+            plan_request_id = edit_stage["requestId"]
+            plan_created_at = edit_stage["createdAt"]
+            plan_validation_ms = edit_stage["validationMs"]
+        else:
+            plan_stage = _plan_stage({
+                "instruction": instruction, "catalog": catalog, "graph": graph,
+                "revision": revision, "base_revision": base_revision,
+                "session": session, "session_id": session_id,
+                "conversation_id": body.get("conversationId"),
+                "task_id": task_id, "profile_id": profile_id,
+                "provider_ref": body.get("_providerRef") or {},
+                "candidate_plan": body.get("candidatePlan"),
+            }, emit=emit, cancel_event=cancel_event)
+            plan = plan_stage["plan"]
+            plan_source = plan_stage["source"]
+            planning_calls = plan_stage["calls"]
+            planning_usage = plan_stage["usage"]
+            plan_validation_ms = plan_stage["validationMs"]
+            plan_request_id = plan_stage["requestId"]
+            plan_created_at = plan_stage["createdAt"]
 
 
         previous_diagnostics: Any = body.get("repairDiagnostics")
@@ -1358,6 +1926,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         summary = ""
         operations: list = []
         generated: dict = {}
+        edit_id = (edit_plan or {}).get("editId")
+        plan_id_ref = (plan or {}).get("planId") or edit_id
+        allowed_ops = (sdk_programming.EDIT_OPERATIONS if is_edit
+                       else sdk_programming.ALLOWED_OPERATIONS)
+        edit_scope: Optional[dict] = None
 
         for attempt in range(1, repair_budget + 2):
             if cancel_event is not None and cancel_event.is_set():
@@ -1373,15 +1946,23 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             prompt_started = time.monotonic()
             # The generation prompt carries the *validated* plan: the design is
             # an input of the build, not a description written after it.
-            messages = sound_planning.build_generation_prompt(
-                instruction, catalog, graph, plan,
-                diagnostics=previous_diagnostics,
-                previous_operations=previous_operations)
+            if is_edit:
+                messages = sound_planning.build_edit_generation_prompt(
+                    instruction, catalog, graph, edit_plan,
+                    diagnostics=previous_diagnostics,
+                    previous_operations=previous_operations,
+                    applied_plan=applied_plan)
+            else:
+                messages = sound_planning.build_generation_prompt(
+                    instruction, catalog, graph, plan,
+                    diagnostics=previous_diagnostics,
+                    previous_operations=previous_operations)
             emit("model.requested", {
                 "stage": "model", "phase": "generate",
-                "label": "请求模型按计划生成受限图操作",
+                "label": ("请求模型按编辑计划生成局部图操作" if is_edit
+                          else "请求模型按计划生成受限图操作"),
                 "attempt": attempt, "repair": attempt > 1,
-                "planId": plan["planId"],
+                "planId": plan_id_ref, "editId": edit_id,
                 "durationMs": int((time.monotonic() - prompt_started) * 1000)})
             model_started = time.monotonic()
             generated = agent.generate_once(
@@ -1397,7 +1978,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             model_duration = int((time.monotonic() - model_started) * 1000)
             emit("model.completed", {
                 "stage": "model", "phase": "generate", "label": "模型已返回",
-                "attempt": attempt, "planId": plan["planId"],
+                "attempt": attempt, "planId": plan_id_ref, "editId": edit_id,
                 "model": generated.get("model"), "provider": generated.get("provider"),
                 "latencyMs": generated.get("latencyMs"), "usage": usage,
                 "durationMs": model_duration})
@@ -1409,7 +1990,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "attempt": attempt})
             validation_started = time.monotonic()
             try:
-                summary, operations = sdk_programming.parse_envelope(generated["content"])
+                summary, operations = sdk_programming.parse_envelope(
+                    generated["content"], allowed=allowed_ops)
             except sdk_programming.ProgrammingError as error:
                 diagnostic_payload = error.diagnostics or [{
                     "severity": "error", "code": error.code,
@@ -1453,13 +2035,18 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             if defaults_filled:
                 defaults_applied.extend(defaults_filled)
             diagnostics = sdk_programming.validate_operations(None, catalog, graph,
-                                                              operations)
-            # The plan must actually drive the build: anything the plan declared
-            # but the batch does not implement fails validation here, so it goes
-            # through the same (single) repair path as a parameter error.
-            conformance = soundplan.check_operation_conformance(plan, operations)
-            planned_present, planned_total = soundplan.planned_node_coverage(
-                plan, operations)
+                                                              operations,
+                                                              allowed=allowed_ops,
+                                                              enforce_locks=is_edit)
+            conformance: list = []
+            planned_present, planned_total = 0, 0
+            if not is_edit:
+                # The plan must actually drive the build: anything the plan declared
+                # but the batch does not implement fails validation here, so it goes
+                # through the same (single) repair path as a parameter error.
+                conformance = soundplan.check_operation_conformance(plan, operations)
+                planned_present, planned_total = soundplan.planned_node_coverage(
+                    plan, operations)
             # A batch that implements *none* of the planned nodes is not this
             # sound at all: it is rejected and repaired like any other invalid
             # batch. A batch that implements only part of the plan is a genuine
@@ -1497,9 +2084,12 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     previous_diagnostics = diagnostics
                     previous_operations = list(operations)
                     emit("repair.started", {
-                        "stage": "repair", "label": "根据诊断修正并重新生成",
+                        "stage": "repair",
+                        "label": ("根据范围/保留诊断修正并重新生成" if is_edit
+                                  else "根据诊断修正并重新生成"),
                         "attempt": attempt, "nextAttempt": attempt + 1,
                         "budget": repair_budget,
+                        "reason": "edit_scope" if is_edit else "validation",
                         "diagnosticCount": len(diagnostics)})
                     continue
                 raise sdk_programming.ProgrammingError(
@@ -1526,7 +2116,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             outcome = execution.run_build(
                 base_document=document, base_revision=revision,
                 operations=operations, task_id=task_exec_id,
-                cancel_event=cancel_event)
+                cancel_event=cancel_event, allowed=allowed_ops)
             last_outcome = outcome
             execution_duration = int((time.monotonic() - execution_started) * 1000)
             attempts.append({
@@ -1546,6 +2136,141 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     "resources": outcome.resources,
                     "hostVerified": outcome.host_verified,
                     "durationMs": execution_duration})
+                if is_edit:
+                    # -- M3-05: the candidate must be auditionable ---------------
+                    # The isolated build proves the graph is valid; the native
+                    # engine can still refuse it (e.g. a resonator with no audio
+                    # source). Probe a throw-away render and repair if needed.
+                    render_started = time.monotonic()
+                    render_failure = _candidate_render_probe(outcome.document)
+                    if render_failure is not None:
+                        render_diagnostics = [{
+                            "severity": "error", "code": "EDIT_CANDIDATE_UNRENDERABLE",
+                            "path": "$", "target": "candidate",
+                            "message": f"候选工程无法渲染出声音：{render_failure['message']}",
+                            "suggestion": "新增或修改的结构必须能由原生引擎渲染：给共振器/滤波器等"
+                                          "节点接入音频输入，或改用自带声源的模块（如 anae.sine）；"
+                                          "也可以删除承载该结构的节点。",
+                            "repairable": True,
+                            "operationIndex": None, "operationType": None,
+                            "nodeId": None, "parameterId": None, "value": None,
+                            "allowedRange": None, "unit": "",
+                        }]
+                        attempts[-1]["render"] = render_failure
+                        emit("edit.render.checked", {
+                            "stage": "diff", "label": "核对候选工程可试听",
+                            "editId": edit_id, "attempt": attempt, "passed": False,
+                            "error": render_failure,
+                            "durationMs": int((time.monotonic() - render_started) * 1000)})
+                        if (attempt <= repair_budget
+                                and not (cancel_event is not None
+                                         and cancel_event.is_set())):
+                            previous_diagnostics = render_diagnostics
+                            previous_operations = list(operations)
+                            emit("repair.started", {
+                                "stage": "repair",
+                                "label": "候选工程无法试听，按诊断修正",
+                                "attempt": attempt, "nextAttempt": attempt + 1,
+                                "budget": repair_budget, "reason": "edit_render",
+                                "diagnosticCount": len(render_diagnostics)})
+                            continue
+                        raise sdk_programming.ProgrammingError(
+                            "EDIT_CANDIDATE_UNRENDERABLE",
+                            "候选工程无法渲染出声音，自动修正预算已用完，没有生成草稿。",
+                            diagnostics=render_diagnostics)
+                    emit("edit.render.checked", {
+                        "stage": "diff", "label": "核对候选工程可试听",
+                        "editId": edit_id, "attempt": attempt, "passed": True,
+                        "durationMs": int((time.monotonic() - render_started) * 1000)})
+                    # -- M3-05: verify the REAL local difference ----------------
+                    # The candidate is compared with the live graph (semantic
+                    # diff, not serialisation): every change must be authorised
+                    # by the edit plan, preserved layers/nodes/parameters must
+                    # be untouched, and shared impact must be declared. A
+                    # violation goes back into the same repair budget; if it
+                    # persists, no draft is produced at all.
+                    scope = editplan.check_edit_scope(
+                        graph, outcome.graph, edit_plan,
+                        applied_plan=applied_plan)
+                    edit_scope = scope
+                    attempts[-1]["scope"] = {
+                        "passed": scope["passed"],
+                        "violations": [item["code"] for item in scope["violations"]],
+                        "summary": {key: scope["summary"].get(key) for key in
+                                    ("addedNodes", "removedNodes", "changedNodes",
+                                     "changedParameters", "changedEnvelopes",
+                                     "addedConnections", "removedConnections",
+                                     "outputChanged")},
+                    }
+                    emit("edit.diff.computed", {
+                        "stage": "diff", "label": "对比候选工程与当前工程的真实差异",
+                        "editId": edit_id, "attempt": attempt,
+                        "summary": {key: scope["summary"].get(key) for key in
+                                    ("addedNodes", "removedNodes", "changedNodes",
+                                     "changedParameters", "changedEnvelopes",
+                                     "addedConnections", "removedConnections",
+                                     "addedLayers", "outputChanged",
+                                     "changedTimelineEvents")},
+                        "addedNodes": [
+                            {"nodeId": item["nodeId"], "moduleId": item["moduleId"],
+                             "layerId": item["layerId"]}
+                            for item in scope["diff"]["nodes"]["added"]],
+                        "removedNodes": [
+                            {"nodeId": item["nodeId"], "moduleId": item["moduleId"]}
+                            for item in scope["diff"]["nodes"]["removed"]],
+                        "changedParameters": [
+                            {"nodeId": node["nodeId"],
+                             "parameterId": change["parameterId"],
+                             "before": change["before"], "after": change["after"]}
+                            for node in scope["diff"]["nodes"]["changed"]
+                            for change in node["changes"]
+                            if change["field"] == "parameters"],
+                        "changedEnvelopes": [
+                            {"nodeId": node["nodeId"],
+                             "parameterId": change["parameterId"],
+                             "before": change["before"], "after": change["after"]}
+                            for node in scope["diff"]["nodes"]["changed"]
+                            for change in node["changes"]
+                            if change["field"] == "envelopes"],
+                        "addedConnections": scope["diff"]["connections"]["added"],
+                        "removedConnections": scope["diff"]["connections"]["removed"],
+                        "outputChanged": scope["diff"]["output"]["changed"],
+                        "durationMs": 0})
+                    emit("edit.constraints.checked", {
+                        "stage": "constraints",
+                        "label": "核对允许范围与保留约束",
+                        "editId": edit_id, "attempt": attempt,
+                        "passed": scope["passed"],
+                        "violations": scope["violations"],
+                        "preserve": scope["preserve"],
+                        "sharedImpact": scope["sharedImpact"],
+                        "summary": scope["summary"]})
+                    if not scope["passed"]:
+                        repair_diagnostics = editplan.scope_diagnostics(scope)
+                        if (attempt <= repair_budget
+                                and not (cancel_event is not None
+                                         and cancel_event.is_set())):
+                            previous_diagnostics = repair_diagnostics
+                            previous_operations = list(operations)
+                            emit("repair.started", {
+                                "stage": "repair",
+                                "label": "候选超出局部编辑范围，按诊断修正",
+                                "attempt": attempt, "nextAttempt": attempt + 1,
+                                "budget": repair_budget,
+                                "reason": "edit_scope",
+                                "diagnosticCount": len(repair_diagnostics)})
+                            continue
+                        raise sdk_programming.ProgrammingError(
+                            "EDIT_SCOPE_VIOLATION",
+                            "候选工程超出了本轮局部编辑的授权范围或破坏了保留约束，"
+                            "自动修正预算已用完，没有生成草稿。",
+                            diagnostics=repair_diagnostics)
+                    if attempt > 1:
+                        emit("repair.completed", {
+                            "stage": "repair", "label": "修正成功",
+                            "attempt": attempt, "outcome": "repaired",
+                            "durationMs": 0})
+                    break
                 # -- M3-04a: verify the *built* structure, not the ids ------
                 # The mapping checks the real candidate graph (nodes, module
                 # versions, parameter values, envelope points, connection
@@ -1631,34 +2356,72 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "DRAFT_FAILED", "草稿生成没有完成。")
 
         draft_id = "draft-" + uuid.uuid4().hex[:16]
-        # -- M3-04: verify the plan against the *real* candidate graph -------
+        mapping: Optional[dict] = None
         mapping_started = time.monotonic()
-        mapping = soundplan.map_plan_to_graph(
-            plan, last_outcome.graph, catalog=catalog,
-            checked_at=_iso_now(), draft_id=draft_id)
-        emit("plan.mapping", {
-            "stage": "mapping", "label": "核对计划与候选工程",
-            "planId": plan["planId"], "checkedAt": mapping["checkedAt"],
-            "graphRevision": mapping["graphRevision"],
-            "summary": mapping["summary"], "layers": mapping["layers"],
-            "controls": mapping["controls"],
-            "shared": mapping["shared"], "output": mapping["output"],
-            "differences": soundplan.mapping_differences(mapping),
-            "durationMs": int((time.monotonic() - mapping_started) * 1000)})
-        incomplete = [layer for layer in mapping["layers"]
-                      if layer["status"] not in ("implemented", "unsupported")]
-        if incomplete:
-            emit("plan.partial", {
-                "stage": "mapping", "label": "部分声层未完全落实",
-                "planId": plan["planId"], "summary": mapping["summary"],
-                "shared": mapping["shared"],
-                "incomplete": [{"layerId": layer["layerId"],
-                                "status": layer["status"],
-                                "reason": layer["reason"]}
-                               for layer in incomplete]})
-        plan_differences = soundplan.mapping_differences(mapping)
-        plan["mapping"] = mapping
-        plan["draftId"] = draft_id
+        if is_edit:
+            # -- M3-05: the original plan is immutable; re-evaluate ITS mapping
+            # against the edit candidate so the "current mapping" always
+            # describes the new graph (an intentionally changed parameter shows
+            # up as a difference, instead of pretending the old plan still fits).
+            incomplete: list = []
+            plan_differences: list = []
+            if applied_plan is not None:
+                mapping = soundplan.map_plan_to_graph(
+                    applied_plan, last_outcome.graph, catalog=catalog,
+                    checked_at=_iso_now(), draft_id=draft_id)
+                emit("plan.mapping", {
+                    "stage": "mapping", "label": "按编辑后的候选工程重新核对原计划",
+                    "planId": applied_plan["planId"], "editId": edit_id,
+                    "evaluatedFor": "edit-candidate",
+                    "checkedAt": mapping["checkedAt"],
+                    "graphRevision": mapping["graphRevision"],
+                    "summary": mapping["summary"], "layers": mapping["layers"],
+                    "controls": mapping["controls"],
+                    "shared": mapping["shared"], "output": mapping["output"],
+                    "differences": soundplan.mapping_differences(mapping),
+                    "durationMs": int((time.monotonic() - mapping_started) * 1000)})
+                incomplete = [layer for layer in mapping["layers"]
+                              if layer["status"] not in ("implemented", "unsupported")]
+                if incomplete:
+                    emit("plan.partial", {
+                        "stage": "mapping",
+                        "label": "原计划在编辑后的工程上有意产生了差异",
+                        "planId": applied_plan["planId"], "editId": edit_id,
+                        "summary": mapping["summary"],
+                        "shared": mapping["shared"],
+                        "incomplete": [{"layerId": layer["layerId"],
+                                        "status": layer["status"],
+                                        "reason": layer["reason"]}
+                                       for layer in incomplete]})
+                plan_differences = soundplan.mapping_differences(mapping)
+        else:
+            # -- M3-04: verify the plan against the *real* candidate graph -------
+            mapping = soundplan.map_plan_to_graph(
+                plan, last_outcome.graph, catalog=catalog,
+                checked_at=_iso_now(), draft_id=draft_id)
+            emit("plan.mapping", {
+                "stage": "mapping", "label": "核对计划与候选工程",
+                "planId": plan["planId"], "checkedAt": mapping["checkedAt"],
+                "graphRevision": mapping["graphRevision"],
+                "summary": mapping["summary"], "layers": mapping["layers"],
+                "controls": mapping["controls"],
+                "shared": mapping["shared"], "output": mapping["output"],
+                "differences": soundplan.mapping_differences(mapping),
+                "durationMs": int((time.monotonic() - mapping_started) * 1000)})
+            incomplete = [layer for layer in mapping["layers"]
+                          if layer["status"] not in ("implemented", "unsupported")]
+            if incomplete:
+                emit("plan.partial", {
+                    "stage": "mapping", "label": "部分声层未完全落实",
+                    "planId": plan["planId"], "summary": mapping["summary"],
+                    "shared": mapping["shared"],
+                    "incomplete": [{"layerId": layer["layerId"],
+                                    "status": layer["status"],
+                                    "reason": layer["reason"]}
+                                   for layer in incomplete]})
+            plan_differences = soundplan.mapping_differences(mapping)
+            plan["mapping"] = mapping
+            plan["draftId"] = draft_id
 
         build_started = time.monotonic()
         emit("draft.building", {
@@ -1666,29 +2429,54 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         diff = sdk_programming.graph_diff(graph, last_outcome.graph)
         finished_iso = _iso_now()
         execution_summary = last_outcome.to_dict()
-        execution_summary.update({
-            "baseGraphRevision": base_revision["graphRevision"],
-            "baseDefinitionRevision": base_revision["definitionRevision"],
-            "graphId": base_revision["graphId"],
-            "attempts": attempts,
-            "repair": {
-                "budget": repair_budget,
-                "used": max(0, len(attempts) - 1),
-                # Honest stop reason: the build finished, but the design may
-                # still be only partly implemented.
-                "stopReason": ("completed" if not plan_differences
-                               else "mapping_incomplete"),
-                "differences": plan_differences,
-            },
-            "modelCalls": model_calls + planning_calls,
-            "planning": {
+        repair_summary = {
+            "budget": repair_budget,
+            "used": max(0, len(attempts) - 1),
+            # Honest stop reason: the build finished, but the design may
+            # still be only partly implemented.
+            "stopReason": ("completed" if (is_edit or not plan_differences)
+                           else "mapping_incomplete"),
+            "differences": plan_differences,
+        }
+        if is_edit:
+            repair_summary["mode"] = "edit"
+            repair_summary["scope"] = {
+                "passed": bool((edit_scope or {}).get("passed")),
+                "violations": [item.get("code") for item in
+                               (edit_scope or {}).get("violations") or []],
+                "preserveFailed": sum(
+                    1 for item in (edit_scope or {}).get("preserve") or []
+                    if not item.get("ok")),
+            }
+            if edit_stage is not None:
+                planning_summary = {
+                    "calls": planning_calls, "source": "edit-plan",
+                    "editId": edit_id,
+                    "planId": (applied_plan or {}).get("planId"),
+                    "latencyMs": int((time.monotonic() - planning_started) * 1000),
+                    "validationMs": plan_validation_ms,
+                    "usage": planning_usage,
+                    "budget": 1,
+                }
+            else:  # pragma: no cover - edit_stage is always set in edit mode
+                planning_summary = {}
+        else:
+            planning_summary = {
                 "calls": planning_calls, "source": plan_source,
                 "planId": plan["planId"],
                 "latencyMs": int((time.monotonic() - planning_started) * 1000),
                 "validationMs": plan_validation_ms,
                 "usage": planning_usage,
                 "budget": 1,
-            },
+            }
+        execution_summary.update({
+            "baseGraphRevision": base_revision["graphRevision"],
+            "baseDefinitionRevision": base_revision["definitionRevision"],
+            "graphId": base_revision["graphId"],
+            "attempts": attempts,
+            "repair": repair_summary,
+            "modelCalls": model_calls + planning_calls,
+            "planning": planning_summary,
             "generation": {"calls": model_calls, "budget": 2,
                            "repairCalls": max(0, len(attempts) - 1)},
             "defaultsApplied": defaults_applied,
@@ -1721,14 +2509,64 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "plan": plan,
             "mapping": mapping,
             "diagnostics": [],
+            "mode": mode,
         }
+        if is_edit:
+            scope_payload = {key: (edit_scope or {}).get(key) for key in
+                             ("passed", "violations", "preserve", "sharedImpact",
+                              "summary", "affectedLayerIds", "affectedGraphLayers")}
+            record.update({
+                "editId": edit_id,
+                "editPlan": edit_plan,
+                "editDiff": (edit_scope or {}).get("diff"),
+                "editScope": scope_payload,
+                "planId": (applied_plan or {}).get("planId"),
+                "editNotes": (edit_stage or {}).get("notes") or [],
+            })
+            if edit_plan is not None:
+                edit_plan["scopeCheck"] = {
+                    "passed": scope_payload["passed"],
+                    "violations": scope_payload["violations"],
+                    "preserve": scope_payload["preserve"],
+                    "summary": scope_payload["summary"],
+                }
+                edit_plan["planMapping"] = mapping
+                edit_plan["draftId"] = draft_id
         with drafts_lock:
             project_drafts[draft_id] = record
         trim_drafts()
-        remember_plan({"plan": plan, "sessionId": session_id,
-                       "conversationId": body.get("conversationId"),
-                       "createdAt": plan_created_at,
-                       "updatedAt": _iso_now()})
+        edit_record = None
+        if is_edit:
+            edit_record = {
+                "editId": edit_id, "sessionId": session_id,
+                "conversationId": body.get("conversationId"),
+                "draftId": draft_id, "status": "validated",
+                "createdAt": edit_stage["createdAt"],
+                "updatedAt": _iso_now(),
+                "baseGraphRevision": base_revision["graphRevision"],
+                "appliedRevision": None, "appliedAt": None,
+                "instruction": instruction,
+                "summary": summary,
+                "editType": (edit_plan or {}).get("intent", {}).get("editType"),
+                "planId": (applied_plan or {}).get("planId"),
+                "editPlan": edit_plan,
+                "scopeCheck": (edit_scope or {}),
+                "model": {"model": edit_stage["editPlan"].get("model", {}).get("model"),
+                          "provider": edit_stage["editPlan"].get("model", {}).get("provider"),
+                          "route": "edit-plan",
+                          "latencyMs": edit_stage["editPlan"].get("model", {}).get("latencyMs"),
+                          "usage": edit_stage["editPlan"].get("model", {}).get("usage"),
+                          "synthetic": edit_stage["editPlan"].get("model", {}).get("synthetic")},
+                "provider": edit_stage["editPlan"].get("model", {}).get("provider"),
+                "usage": planning_usage,
+                "latencyMs": edit_stage["editPlan"].get("model", {}).get("latencyMs"),
+            }
+            remember_edit(edit_record)
+        else:
+            remember_plan({"plan": plan, "sessionId": session_id,
+                           "conversationId": body.get("conversationId"),
+                           "createdAt": plan_created_at,
+                           "updatedAt": _iso_now()})
         conversation = None
         try:
             conversation_id = body.get("conversationId")
@@ -1758,6 +2596,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "execution": execution_summary,
             "plan": plan,
             "mapping": mapping,
+            "mode": mode,
+            "editId": edit_id,
+            "editPlan": edit_plan,
+            "editNotes": (edit_stage or {}).get("notes") or [],
+            "editScope": ({key: (edit_scope or {}).get(key) for key in
+                           ("passed", "violations", "preserve", "sharedImpact",
+                            "summary", "affectedLayerIds", "affectedGraphLayers")}
+                          if is_edit else None),
+            "editDiff": (edit_scope or {}).get("diff") if is_edit else None,
             "planning": execution_summary["planning"],
             "durationMs": int((time.monotonic() - started) * 1000),
             "buildDurationMs": int((time.monotonic() - build_started) * 1000),
@@ -1781,6 +2628,10 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "conversation": result["conversation"],
                 "attempts": result["attempts"], "execution": result["execution"],
                 "plan": result["plan"], "mapping": result["mapping"],
+                "mode": result.get("mode", "create"),
+                "editId": result.get("editId"),
+                "editPlan": result.get("editPlan"),
+                "editScope": result.get("editScope"),
                 "elapsedMs": elapsed})
             draft_task_event(task, "draft.completed", {
                 "stage": "completed", "draftId": result["draft"]["draftId"],
@@ -1844,7 +2695,14 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         except sdk_programming.ProgrammingError as error:
             # A broken router reply must never trigger an unrequested draft.
             decision = {"action": "chat", "instruction": "",
-                        "reason": f"router fallback: {error.message}"}
+                        "reason": f"router fallback: {error.message}",
+                        "mode": None}
+        instruction = decision["instruction"] or text.strip()
+        mode = decision.get("mode")
+        if decision["action"] == "draft":
+            # The frozen M3-04 frontend forwards only the instruction; remember
+            # the classification so the draft task can pick create vs edit.
+            remember_pending_route(session_id, instruction, mode)
         context = ""
         if decision["action"] != "draft":
             try:
@@ -1853,7 +2711,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 context = ""
         return value_response({
             "action": decision["action"],
-            "instruction": decision["instruction"] or text.strip(),
+            "mode": mode,
+            "instruction": instruction,
             "reason": decision["reason"],
             "context": context,
             "model": generated.get("model"),
@@ -1915,6 +2774,38 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return _not_found(f"plan {plan_id} is not available in this project.")
         return value_response({"plan": plan})
 
+    # -- M3-05: iterative edit records ---------------------------------
+
+    @app.get("/api/anae/v1/projects/{session_id}/agent/edits")
+    def list_agent_edits(session_id: str) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        merged: Dict[str, dict] = {}
+        for record in saved_edits(entry["session"]) + edit_history_records(session_id):
+            edit_id = record.get("editId")
+            if isinstance(edit_id, str) and edit_id:
+                merged[edit_id] = record
+        edits = sorted(merged.values(),
+                       key=lambda item: str(item.get("createdAt") or ""))
+        return value_response({"edits": edits})
+
+    @app.get("/api/anae/v1/projects/{session_id}/agent/edits/{edit_id}")
+    def get_agent_edit(session_id: str, edit_id: str) -> JSONResponse:
+        entry = session_for(session_id)
+        if entry is None:
+            return _not_found(f"session {session_id} is not open.")
+        with edits_lock:
+            record = project_edits.get(edit_id)
+        if record is None or record.get("sessionId") != session_id:
+            for saved in saved_edits(entry["session"]):
+                if saved.get("editId") == edit_id:
+                    record = {**saved, "sessionId": session_id}
+                    break
+        if record is None or record.get("sessionId") != session_id:
+            return _not_found(f"edit {edit_id} is not available in this project.")
+        return value_response({"edit": record})
+
     @app.post("/api/anae/v1/projects/{session_id}/agent/draft/tasks")
     def start_draft_task(session_id: str, body: dict = Body(default={})) -> JSONResponse:
         entry = session_for(session_id)
@@ -1933,6 +2824,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 return result_response({"ok": False, "error": {
                     "code": "REVISION_CONFLICT",
                     "message": "工程已更新，请基于最新修订重新生成草稿。"}})
+        mode = body.get("mode")
+        if mode not in ("create", "edit"):
+            mode = resolve_route_mode(session_id, instruction)
+        if mode not in ("create", "edit"):
+            mode = "create"
         if agent.settings_status().get("configured") is not True:
             return result_response({"ok": False, "error": {
                 "code": "PROVIDER_NOT_CONFIGURED",
@@ -1958,12 +2854,12 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             while len(draft_tasks) > 30:
                 draft_tasks.pop(next(iter(draft_tasks)))
         body_copy = {**body, "instruction": instruction,
-                     "conversationId": conversation_id}
+                     "conversationId": conversation_id, "mode": mode}
         threading.Thread(target=run_draft_task, args=(task, entry, body_copy),
                          daemon=True, name=f"draft-{task_id}").start()
         return value_response({"taskId": task_id,
                                "conversationId": conversation_id,
-                               "sessionId": session_id})
+                               "sessionId": session_id, "mode": mode})
 
     @app.get("/api/anae/v1/projects/{session_id}/agent/draft/tasks/{task_id}/events")
     def draft_task_events(session_id: str, task_id: str,
@@ -2022,6 +2918,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         instruction = body.get("instruction")
         if not isinstance(instruction, str) or instruction.strip() == "":
             return _bad_request("agent draft needs a non-empty instruction.")
+        sync_mode = body.get("mode")
+        if sync_mode not in ("create", "edit"):
+            sync_mode = resolve_route_mode(session_id, instruction)
+        if sync_mode not in ("create", "edit"):
+            sync_mode = "create"
         conversation_id = body.get("conversationId")
         if conversation_id is not None and not isinstance(conversation_id, str):
             return _bad_request("conversationId must be a string.")
@@ -2029,6 +2930,60 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         if profile_id is not None and not isinstance(profile_id, str):
             return _bad_request("profileId must be a string.")
         expected = body.get("expectedGraphRevision")
+        if sync_mode == "edit":
+            # M3-05: local edits reuse the one task pipeline (edit planning,
+            # restricted operations, isolated build, scope/preserve verdict,
+            # edit record); the synchronous route just returns its result.
+            try:
+                result = _run_draft_pipeline(
+                    entry,
+                    {**body, "instruction": instruction.strip(),
+                     "conversationId": conversation_id, "mode": "edit",
+                     "_providerRef": {}},
+                    task_id=None, emit=lambda *args, **kwargs: None,
+                    cancel_event=None)
+            except sdk_programming.ProgrammingError as error:
+                return programming_failure(error)
+            except Exception as error:  # noqa: BLE001 - provider errors carry the code
+                failure = getattr(error, "to_dict", None)
+                if callable(failure):
+                    return result_response({"ok": False, "error": failure()})
+                return result_response({"ok": False, "error": {
+                    "code": "PROVIDER_ERROR", "message": str(error)}})
+            record = result["draft"]
+            created_at = record.get("createdAt")
+            events = [
+                {"type": "agent.started", "at": created_at,
+                 "payload": {"sessionId": session_id,
+                             "conversationId": record.get("conversationId"),
+                             "mode": "edit", "editId": result.get("editId")}},
+                {"type": "edit.plan.created", "at": created_at,
+                 "payload": {"editPlan": result.get("editPlan"),
+                             "editId": result.get("editId")}},
+                {"type": "draft.created", "at": created_at,
+                 "payload": {"draftId": record["draftId"],
+                             "operationCount": len(record.get("operations") or []),
+                             "baseGraphRevision": record.get("baseGraphRevision"),
+                             "mode": "edit", "editId": result.get("editId"),
+                             "editPlan": result.get("editPlan"),
+                             "editScope": result.get("editScope")}},
+            ]
+            return value_response({
+                "mode": "edit",
+                "draft": record,
+                "diff": result["diff"],
+                "conversation": result["conversation"],
+                "events": events,
+                "plan": result["plan"],
+                "mapping": result["mapping"],
+                "planning": result["planning"],
+                "editId": result.get("editId"),
+                "editPlan": result.get("editPlan"),
+                "editScope": result.get("editScope"),
+                "editDiff": result.get("editDiff"),
+                "operations": result["operations"],
+                "summary": result["summary"],
+            }, revision_headers(session.revision()))
         with session_lock(entry):
             revision = session.revision()
             if expected is not None and expected != revision.get("graphRevision"):
@@ -2232,6 +3187,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return _not_found(f"draft {draft_id} is not open in this project.")
         if record.get("status") == "expired":
             update_plan_status((record.get("plan") or {}).get("planId"), "expired")
+            update_edit_status(record.get("editId"), "expired")
             return result_response({"ok": False, "error": {
                 "code": "REVISION_CONFLICT",
                 "message": "工程在草稿生成后已更新，本次草稿已过期，不能应用。"}})
@@ -2250,6 +3206,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 with drafts_lock:
                     record["status"] = "expired"
                 update_plan_status((record.get("plan") or {}).get("planId"), "expired")
+                update_edit_status(record.get("editId"), "expired")
                 return result_response({"ok": False, "error": {
                     "code": "REVISION_CONFLICT",
                     "message": "工程在草稿生成后已更新，本次草稿已过期，不能覆盖最新工程。"}})
@@ -2266,8 +3223,12 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     "message": "草稿的执行结果未通过宿主复核，不能应用。"}})
             live_catalog = sdk_programming.module_catalog(session)
             live_graph = session.read_graph()
+            is_edit_draft = record.get("mode") == "edit"
             recheck = sdk_programming.validate_operations(
-                None, live_catalog, live_graph, record.get("operations") or [])
+                None, live_catalog, live_graph, record.get("operations") or [],
+                allowed=(sdk_programming.EDIT_OPERATIONS if is_edit_draft
+                         else sdk_programming.ALLOWED_OPERATIONS),
+                enforce_locks=is_edit_draft)
             if recheck:
                 return result_response({"ok": False, "error": {
                     "code": "DRAFT_VALIDATION_FAILED",
@@ -2300,13 +3261,41 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             record["appliedGraphRevision"] = revision.get("graphRevision")
         # The plan records the real applied revision — the host is the only
         # writer of that fact.
-        plan_record = update_plan_status(
-            (record.get("plan") or {}).get("planId"), "applied",
-            appliedRevision=revision.get("graphRevision"),
-            appliedAt=record.get("appliedAt"))
-        if plan_record is not None:
-            with drafts_lock:
-                record["plan"] = plan_record["plan"]
+        plan_record = None
+        edit_record = None
+        if record.get("mode") == "edit":
+            # M3-05: the original SoundPlan record stays immutable (the edit
+            # record carries this turn's intent + the re-evaluated mapping);
+            # only the edit's own lifecycle advances.
+            edit_record = update_edit_status(
+                record.get("editId"), "applied",
+                appliedRevision=revision.get("graphRevision"),
+                appliedAt=record.get("appliedAt"))
+            if edit_record is not None:
+                edit_plan = edit_record.get("editPlan")
+                if isinstance(edit_plan, dict):
+                    edit_plan["status"] = "applied"
+                    edit_plan["appliedRevision"] = revision.get("graphRevision")
+                    edit_plan["appliedAt"] = record.get("appliedAt")
+                    edit_plan["planMapping"] = record.get("mapping")
+            # The original plan body stays immutable, but its mapping now
+            # describes the current graph (what the applied edit produced).
+            plan_reference = (record.get("plan") or {}).get("planId")
+            if isinstance(plan_reference, str) and record.get("mapping") is not None:
+                with plans_lock:
+                    plan_memory = project_plans.get(plan_reference)
+                    if plan_memory is not None and plan_memory.get("sessionId") == session_id:
+                        plan_memory["plan"]["mapping"] = record.get("mapping")
+                        plan_memory["mapping"] = record.get("mapping")
+                        plan_memory["updatedAt"] = _iso_now()
+        else:
+            plan_record = update_plan_status(
+                (record.get("plan") or {}).get("planId"), "applied",
+                appliedRevision=revision.get("graphRevision"),
+                appliedAt=record.get("appliedAt"))
+            if plan_record is not None:
+                with drafts_lock:
+                    record["plan"] = plan_record["plan"]
         return value_response({
             "draftId": draft_id,
             "status": "applied",
@@ -2319,6 +3308,17 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "appliedAt": record.get("appliedAt"),
             "plan": record.get("plan"),
             "mapping": record.get("mapping"),
+            "mode": record.get("mode", "create"),
+            "editId": record.get("editId"),
+            "edit": None if edit_record is None else {
+                "editId": edit_record.get("editId"),
+                "status": edit_record.get("status"),
+                "appliedRevision": edit_record.get("appliedRevision"),
+                "appliedAt": edit_record.get("appliedAt"),
+                "editType": edit_record.get("editType"),
+                "editPlan": edit_record.get("editPlan"),
+                "scopeCheck": edit_record.get("scopeCheck"),
+            },
         }, revision_headers(revision))
 
     @app.post("/api/anae/v1/projects/{session_id}/agent/drafts/{draft_id}/preview")
@@ -2354,6 +3354,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         if isinstance(channels, bool) or not isinstance(channels, int) \
                 or channels not in (1, 2):
             return _bad_request("channels must be 1 or 2.")
+        side = body.get("side", "candidate")
+        if side not in ("candidate", "base"):
+            return _bad_request("side must be 'candidate' or 'base'.")
         base_definition = record.get("baseDefinitionRevision")
         with session_lock(entry):
             current = session.revision()
@@ -2364,6 +3367,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 with drafts_lock:
                     record["status"] = "expired"
                 update_plan_status((record.get("plan") or {}).get("planId"), "expired")
+                update_edit_status(record.get("editId"), "expired")
                 return result_response({"ok": False, "error": {
                     "code": "REVISION_CONFLICT",
                     "message": "工程在草稿生成后已更新，本次草稿已过期，不能试听。"}})
@@ -2373,15 +3377,16 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return result_response(created)
         draft_session = created["value"]
         try:
-            applied = draft_session.apply_operations(record["operations"])
-            if not applied.get("ok"):
-                error = applied.get("error") or {}
-                diagnostics = sdk_programming.diagnostics_for_sdk_error(
-                    error, record.get("operations") or [])
-                return result_response({"ok": False, "error": {
-                    "code": error.get("code", "INVALID_GRAPH"),
-                    "message": error.get("message", "草稿没有通过工程校验。"),
-                    "diagnostics": diagnostics}})
+            if side == "candidate":
+                applied = draft_session.apply_operations(record["operations"])
+                if not applied.get("ok"):
+                    error = applied.get("error") or {}
+                    diagnostics = sdk_programming.diagnostics_for_sdk_error(
+                        error, record.get("operations") or [])
+                    return result_response({"ok": False, "error": {
+                        "code": error.get("code", "INVALID_GRAPH"),
+                        "message": error.get("message", "草稿没有通过工程校验。"),
+                        "diagnostics": diagnostics}})
             rendered = draft_session.preview(
                 duration_seconds=duration, sample_rate=sample_rate,
                 channels=channels)
@@ -2402,7 +3407,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "X-ANAE-Wav-Sha256": _hashlib.sha256(wav).hexdigest(),
             "X-ANAE-Frames": str(int(value.get("frames") or 0)),
             "X-ANAE-Draft-Id": draft_id,
-            "Content-Disposition": f'attachment; filename="anae-draft-{draft_id}.wav"',
+            # M3-05 A/B: both sides use the same duration/sample-rate/channels
+            # and the same project seeds; the side is explicit so a handoff UI
+            # can label "before" and "candidate" without guessing.
+            "X-ANAE-Preview-Side": side,
+            "X-ANAE-Preview-Sample-Rate": str(sample_rate),
+            "X-ANAE-Preview-Channels": str(channels),
+            "X-ANAE-Preview-Duration-Seconds": str(float(duration)),
+            "Content-Disposition": (
+                f'attachment; filename="anae-{side}-{draft_id}.wav"'),
         }
         return Response(wav, media_type="audio/wav", headers=headers)
 
@@ -2418,7 +3431,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             if record.get("status") == "created":
                 record["status"] = "discarded"
         update_plan_status((record.get("plan") or {}).get("planId"), "discarded")
-        return value_response({"draftId": draft_id, "status": record["status"]})
+        edit_record = update_edit_status(record.get("editId"), "discarded")
+        return value_response({
+            "draftId": draft_id, "status": record["status"],
+            "mode": record.get("mode", "create"),
+            "editId": record.get("editId"),
+            "edit": None if edit_record is None else {
+                "editId": edit_record.get("editId"),
+                "status": edit_record.get("status"),
+            }})
 
     def _native_dialog(kind: str, suggested: str | None = None) -> tuple[str | None, dict | None]:
         """Ask the local desktop for a path. The service runs on the user's machine."""

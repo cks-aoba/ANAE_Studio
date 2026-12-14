@@ -129,14 +129,14 @@ agent.stream-reply 等待光效失败，后续增量回复和光效生命周期�
 （`programming.fill_module_defaults`），把补齐内容写进 `execution.defaultsApplied` 如实上报，
 不静默改值；`soundplan.plan_operations(plan, catalog)` 做同样补齐，使「计划推导出的必备操作」
 与最终渲染一致。证据：`tests/sound-plan` 89 项、浏览器 `m3-04.preview-apply`（WAV 96044 字节，
-修订 1→2）。后续若希望改为严格拒绝而不是补默认值，需要同时修改 `validate_node` 与计划校验。
+修订 1→2）。后续若希望改为严格拒绝而不是补默认值，需要同时修改 `validate_node` 与计划校验。（M3-05 另发现「参数齐全但缺音频输入源」的同类问题，见 I-023。）
 
 ## I-015 · P2 · 模拟 Provider 的结构化回答只证明流程，不证明模型设计能力
 
 状态：已知限制，写入验收口径。`services/anae-api/anae_agent/mock_tasks.py` 与
 `scripts/browser-verify.mjs` 里的确定性回答从**提示词里的真实模块目录**推导计划（模块选择取请求
 文本的哈希），再从**已校验计划**推导图操作。它让浏览器与 HTTP 套件能跑完整条链路，也顺带证明
-「不同请求得到不同结构」，但它不是模型设计质量的证据。样例只能是 `Support: unsupported` 规划
+「不同请求得到不同结构」，但它不是模型设计质量的证据。M3-05 起同一确定性回复也覆盖编辑计划/局部操作（`mock_tasks`），只用于证明局部编辑管线与宿主核对，不代表模型理解多轮意图。样例只能是 `Support: unsupported` 规划
 能力的反例；真实模型评测仍按 I-002 的授权条件执行。
 
 ## I-016 · P3 · 动态控制能力仍为 unsupported（留给 M3-10 / M6）
@@ -225,3 +225,43 @@ camelCase 四键不一致。
 状态：待产品评估。M3-04a 的参数与包络比较使用固定容差（绝对/相对 1e-6）。目前所有模块参数都是
 线性标量，这个量级足够；若将来出现需要按参数类型或单位放宽的场景（例如以 dB 表示、或由引擎内部
 量化到 16 bit 的参数），应改为按参数定义携带容差，而不是全局调大。
+
+## I-023 · P2 · 创建模式仍可能产出“能构建但不能试听”的草稿（缺音频输入源）
+
+状态：M3-05 已为**编辑模式**加宿主可试听探测（`EDIT_CANDIDATE_UNRENDERABLE`，修复预算内可修，
+耗尽不生成草稿），创建模式未改。现象：带全部参数的 `anae.modal-resonator` 节点若没有音频输入，
+隔离构建与宿主复核通过、草稿可生成甚至可应用，但 `preview` 才以 `UNSUPPORTED_CAPABILITY:
+Connect exactly one audio source to …audioIn` 失败（M3-05 第四轮设计自查发现）。I-014 只覆盖了
+缺参数，未覆盖缺输入源。建议：把同一渲染探测用于创建模式（或让 Core/SDK 的图校验在草稿构建前
+拒绝无输入源的音频节点）；需评估对既有创建用例的影响。证据：M3-05 报告 §14、
+`test_unrenderable_structure_is_repaired_by_adding_its_excitation`。
+
+## I-024 · P3 · 旧 M3-04 Studio 计划卡把编辑生命周期写回原计划
+
+状态：服务端已保护（`merge_history_edits` 在保存时还原原计划的 `status`/`draftId`/
+`appliedRevision`，只保留当前映射），旧 UI 未改。旧前端在应用/丢弃/过期编辑草稿时按 `livePlan`
+更新 `historyPlans`，会把原计划的 `appliedRevision`/状态/`draftId` 改成该轮编辑的值。新前端应
+直接使用 `edits[]` 与响应 `edit` 字段，不再让计划卡承担编辑生命周期（见交接材料 §5.9）。
+
+## I-025 · P3 · 浏览器验证报告的截图清单指向旧证据目录
+
+状态：**2026-12-14 已修复（M3-05 顺带）**。`scripts/browser-verify.mjs` 汇总报告时只读取默认
+`work/m2-5-integration-repair/screenshots`，场景自己写到 `<out>/fixtures/shots` 的截图不在清单里
+（旧场景一直如此）。现在同时包含 `<out>/fixtures/shots` 下的截图；`iterative-editing` 报告列出
+6 张场景截图。仅影响证据索引，不影响检查结果。
+
+## I-026 · P3 · `validate_operations` 六处诊断缺 `code` 字段（已修复）
+
+状态：**2026-12-14 已修复（M3-05 自查）**。`programming.py` 的 `parameter.set`（未知参数、非数字、
+越界）与 `envelope.set`（未知参数、不可自动化、包络值越界）调用 `_diagnostic` 时缺省了必填
+`code`，命中这些分支会抛 `TypeError`（之前用例只覆盖了 `node.add` 的同类错误，因此未暴露）。
+已补齐 `UNKNOWN_PARAMETER`/`INVALID_VALUE`/`OUT_OF_RANGE`/`NOT_AUTOMATABLE`；新增
+`test_unknown_parameter_in_generated_ops_is_repaired_or_reported` 覆盖修复路径。
+
+## I-027 · P1 · 清空后编辑历史回写并进入模型请求
+
+2026-12-14 待 M3-05a。创建并应用编辑，保存，PUT 不带 edits，DELETE project-history 成功。GET 历史为零，但 GET agent/edits 仍有旧 ID。再 PUT 不带 edits，旧 ID 回写。另一组在清空后发起编辑，模拟 Provider 收到已清除 ID。检查 app.py clear_project_history、project_edits、merge_history_edits 和编辑上下文。覆盖同文件多会话和迟到任务，保留其他工程及清空后新记录。证据 work/tl-05/clear.log、model.log。
+
+## I-028 · P1 · 新对话沿用已丢弃编辑
+
+2026-12-14 待 M3-05a。丢弃候选后另起不带 conversationId 的编辑请求，模拟 Provider 的上一次编辑记录仍含该 ID 和 discarded。app.py 直接按 createdAt 取末项。分离历史展示与指代解析，仅用当前工程、同一对话、已应用且与当前图一致的记录。补同对话正例、新对话、撤销、过期和重开反例。证据 work/tl-05/discard.log。

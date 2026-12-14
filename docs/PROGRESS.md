@@ -1,3 +1,7 @@
+# 2026-12-14 · M3-05 独立验收未通过，待 M3-05a
+
+基线 0a96d33 加本次交付。Python 11 组 1099 运行，1098 通过，1 跳过。Node 862 通过，类型检查和独立构建通过。现有 Studio iterative-editing 7/7、sound-planning 11/11、agent-draft 13/13。模拟 Provider 配合真实 SDK 和原生引擎。独立 HTTP 反例发现清空后编辑回写及新对话携带丢弃记录，详见 issue.md I-027、I-028 与 work/tl-05/。未验证真实模型、人工听评和新版前端。
+
 # 2026-12-14 · M3-04a 独立复验通过，M3-04 技术验收通过（I-019 至 I-021 已关闭）
 
 基线 b48c684 加返修。模拟模型与真实 SDK、原生引擎复测。正常、静音、错接端口的完整声层数分别为 3、0、1，峰值分别为 6025、0、6025。两组异常各修复一次后报告差异。6 份实存历史与 20 份内嵌计划校验通过。两种分辨率各 11/11（含环境检查），试听、应用、撤销、重做、重开通过。agent-draft 13/13。Python 八组 507 运行 506 通过 1 跳过，Node 856 通过，类型与构建通过。证据 work/tl-04a/。真实模型与人工听评未验证。
@@ -589,3 +593,60 @@ I-018（计划卡不做画布定位）。真实模型与人评未运行（无授
 
 证据：`work/m3-04a/`（`review.log` 三变体对照、`browser1920/`、`browser1600/`、`agent-draft/`、
 `agent/`、`logs/`）。真实模型与听评仍未运行（无授权凭据）。未启动 M3-05。
+
+## 2026-12-14 · M3-05 Iterative Editing 多轮局部编辑（Programmer 自测通过，待 Tech Leader 复验）
+
+[交付报告](development/m3-05-iterative-editing.md) · [新前端交接](development/m3-05-frontend-handoff.md) ·
+[SoundEditPlan 契约](contracts/sound-edit-plan.md) · [ADR 0014](adr/0014-iterative-local-editing.md)。
+
+基线 `main 0a96d33`，分支 `feat/m3-05-iterative-editing`。未提交、未推送；`apps/anae-editor` 未改动；
+未触碰 5199 与 `work/tl-04/`。
+
+- **编辑计划与范围核对**：`editplan.py` 新增 SoundEditPlan（`anae-sound-edit-plan/1`）校验/绑定、
+  语义差异、拓扑影响分析、`check_edit_scope`（授权范围/保留/共享/锁/输出/时间线/空操作）与
+  静态预检；整图替换不是编辑类型。`edit.dependencies.checked` 发现保留声层会被共享路径改变时
+  在生成前阻断；`additive` 混音新层经宿主核实后允许并展示影响。
+- **局部编辑管线**：路由 `mode=create|edit`；编辑计划 ≤1 次 + 受限局部操作生成/修复 ≤2 次；
+  候选可试听探测（不可渲染 → 修复或拒绝）；`edit.*` 事件；草稿 `mode/editId/editPlan/editDiff/
+  editScope/editNotes`；原计划正文与 `appliedRevision` 不变，映射按当前图重算；重开后可继续编辑。
+- **删除操作**：`node.remove`/`connection.remove` 只在编辑白名单开放；宿主做锁与引用检查
+  （删节点须同时删连线、不能删仍被时间线/输出引用的节点、不能与新增同 id）；`run_build` 接受
+  调用方白名单；补齐 `validate_operations` 六处缺失 `code` 的既有诊断（此前会抛 TypeError）。
+- **历史与隐私**：`edits[]`（意图/计划/修订/语义差异/保留与共享结果/模型用量）服务端合并保存，
+  草稿关联 `mode/editId`；原计划生命周期字段在保存时还原；私有字段/未知操作仍拒绝。
+- **接口与类型**：`GET /agent/edits`、`GET /agent/edits/{id}`、预览 `side=base|candidate` +
+  `X-ANAE-Preview-*` 头、应用/丢弃响应 `edit`、`edit.*` 事件、`edit-plan.ts` 与客户端方法、
+  历史/草稿/事件 TS 类型；旧客户端完全兼容。
+- **场景 A 结果**：金属碰撞 → 延长高频衰减（仅 `m-high.decay` 0.18→0.6）→ 降该层增益
+  （`m-high.gain` 0.45→0.25，decay 保留；先丢弃一次候选）→ 新增低频机械共振层
+  （`m-mech` + `w-burst-mech`/`w-mech-mix` + `m-mix.inputs` 2→3，`sharedImpact=additive`）；
+  瞬态/低频/既有连线/输出/包络/事件不变；撤销/重做、保存/重开/继续编辑通过。场景 B（手工改
+  `metal-low.frequency=500` 保留、`planStale=true`）、C（锁/共享阻断）、D（非金属工程+时间线
+  事件不变）、E（无历史工程）、F（整图替换、越权、未知参数、不可试听、重复应用、409、取消、
+  跨工程迟到响应、自动修复再违规）均有真实 HTTP + 隔离构建 + 原生渲染断言。
+- **音频对照**（48 kHz/mono/1.0 s，`work/m3-05/audio-metrics.json`）：第 2 轮中段能量 +23%、
+  0.45–0.95 s +29%；第 3 轮峰值 −13%、RMS −7%；第 4 轮 RMS +7%、中段 +27%、尾段 +56%；
+  候选两次渲染一致、应用后工程渲染与候选一致；均非静音/削波。
+- **浏览器**（独立端口 25407、独立会话目录、1920×1080）：`iterative-editing` **7/7**（0 控制台/
+  0 网络错误，6 张截图）、`sound-planning` **11/11**、`agent-draft` **13/13**。
+
+| 套件 | 结果 |
+| --- | --- |
+| `tests/iterative-edit`（新） | 74 通过 / 0 失败 |
+| `tests/sound-plan` | 131 通过 |
+| `tests/programming` | 25 通过 |
+| `tests/project-history` | 67 通过 |
+| `tests/script-execution` | 19 通过 |
+| `tests/agent-history` | 86 运行 / 85 通过 / 1 跳过 |
+| `tests/agent-provider` | 76 通过 |
+| `tests/python-core` | 357 通过 |
+| `tests/python-sdk` | 161 通过 |
+| `tests/anae-api` | 92 通过 |
+| Python 合计 | **1088 运行，1087 通过，1 跳过** |
+| `npm test`（Node/TS） | 862 通过 / 0 失败（新增 6 项） |
+| `npm run build` | 通过 |
+| `git diff --check` | 干净 |
+
+证据：`work/m3-05/`（`browser-final/` 7/7 + 6 张截图、`reg-sound-planning2/`、`reg-agent-draft2/`、
+`audio-metrics.json`、`measure_audio.py`、`logs/` 全量日志）。未验证：真实模型与听评、新前端联调；
+未启动 M3-06。

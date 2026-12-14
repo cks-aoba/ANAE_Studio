@@ -1,0 +1,84 @@
+{
+  "schemaVersion": "1.0",
+  "editId": "edit-1111222233334444",
+  "editRevision": 1,
+  "createdAt": "2026-12-14T10:10:00Z",
+  "status": "validated",
+  "project": {
+    "sessionId": "session-01",
+    "graphId": "metal-graph",
+    "fileName": "metal.soundgraph"
+  },
+  "conversationId": "conv-01",
+  "requestId": "req-1111222233334444",
+  "taskId": "draft-task-1111222233334444",
+  "runId": null,
+  "baseGraphRevision": 2,
+  "baseDefinitionRevision": 1,
+  "draftId": null,
+  "appliedRevision": null,
+  "appliedAt": null,
+  "appliedPlanId": "plan-0123456789abcdef",
+  "model": {
+    "model": "fake-chat",
+    "provider": "fake-local",
+    "route": "edit-plan",
+    "latencyMs": 260,
+    "usage": {
+      "inputTokens": 1100,
+      "outputTokens": 120,
+      "totalTokens": 1220
+    },
+    "synthetic": true
+  },
+  "intent": {
+    "summary": "不确定要调低哪一层，先向用户澄清",
+    "editType": "clarify",
+    "requestText": "把那个声音调低一点。"
+  },
+  "clarification": {
+    "needed": true,
+    "question": "你要调低的是「低频金属模态」还是「高频金属模态」？",
+    "candidates": [
+      {
+        "kind": "layer",
+        "id": "metal-low",
+        "label": "低频金属模态",
+        "reason": "较慢衰减的低频共鸣"
+      },
+      {
+        "kind": "layer",
+        "id": "metal-high",
+        "label": "高频金属模态",
+        "reason": "明亮的高频细节"
+      }
+    ]
+  },
+  "targets": {
+    "layers": [],
+    "nodes": [],
+    "parameters": [],
+    "envelopes": [],
+    "newNodes": [],
+    "removeNodes": [],
+    "newConnections": [],
+    "removeConnections": [],
+    "output": null
+  },
+  "preserve": {
+    "layers": [],
+    "nodes": [],
+    "parameters": [],
+    "connections": []
+  },
+  "sharedImpact": [],
+  "expectedChanges": [],
+  "constraints": {
+    "hard": [],
+    "soft": []
+  },
+  "assumptions": [],
+  "diagnostics": [],
+  "scopeCheck": null,
+  "planMapping": null
+}

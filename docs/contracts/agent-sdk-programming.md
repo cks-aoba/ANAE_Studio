@@ -162,3 +162,25 @@ execution = {
 预算耗尽时返回 `DRAFT_REPAIR_BUDGET_EXHAUSTED` + 最近诊断，并提供“修正并重新生成”入口；取消、
 权限/凭据拒绝、修订过期、资源超限、隔离不可用、结果不一致不自动修复。执行记录、事件与历史
 中的 `repair.budget/used/stopReason` 必须如实反映实际发生的调用，不得把预算写成“已修复”。
+
+## M3-05 局部编辑的操作白名单（加性）
+
+创建流程仍使用原有六类操作；**局部编辑模式**在同一白名单上增加两类删除操作，共八类：
+
+- `{"type":"node.remove","nodeId":"…"}`：删除节点。仅当该节点在编辑计划 `targets.removeNodes`
+  中声明、未锁定、且它的所有连线已在同一批（或已不存在）、没有时间线事件/输出引用时允许；
+  删除输出节点必须同批 `output.set` 指向新输出；不能与 `node.add` 复用同一 id。
+- `{"type":"connection.remove","connectionId":"…"}`：删除连线。仅当该连线在
+  `targets.removeConnections` 中声明；涉及锁定节点的连线拒绝（`LOCKED_SCOPE`）。
+
+其余规则：
+
+- 宿主校验新增 `enforce_locks=True`：`parameter.set`/`envelope.set`/`connection.add`/
+  `connection.remove`/`node.remove`/`output.set`/`timeline.add` 涉及锁定节点或锁定层内节点时
+  在隔离构建前就给出 `LOCKED_SCOPE`（`repairable=false`）。
+- `validate_operations` 的未知操作/未知参数/非数字/越界/包络非自增/不可自动化的诊断补齐了
+  `code` 字段（此前若干分支缺少 `code` 会触发内部错误）；`node.remove`/`connection.remove`
+  的 `NODE_IN_USE` 提示要求先删连线或保留节点。
+- 隔离执行 `run_build(..., allowed=...)` 使用调用方传入的编辑白名单；创建流程不传，仍为六类。
+- 局部编辑不改变「模型只输出受限结构化操作」这一根本约束：宿主仍独立校验、隔离构建、
+  二次校验，并在构建后核对真实差异（见 [SoundEditPlan](sound-edit-plan.md) §5）。

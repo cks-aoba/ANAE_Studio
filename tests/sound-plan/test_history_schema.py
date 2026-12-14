@@ -37,12 +37,18 @@ from anae_agent import soundplan  # noqa: E402
 CONTRACTS = REPO_ROOT / "docs" / "contracts"
 HISTORY_SCHEMA_PATH = CONTRACTS / "schemas" / "agent-project-history.v1.schema.json"
 PLAN_SCHEMA_PATH = CONTRACTS / "sound-plan.v1.schema.json"
+EDIT_PLAN_SCHEMA_PATH = CONTRACTS / "sound-edit-plan.v1.schema.json"
 PLAN_URN = "urn:anae:contract:sound-plan:v1"
+EDIT_PLAN_URN = "urn:anae:contract:sound-edit-plan:v1"
 
 PLAN_SCHEMA = json.loads(PLAN_SCHEMA_PATH.read_text(encoding="utf-8"))
+EDIT_PLAN_SCHEMA = json.loads(EDIT_PLAN_SCHEMA_PATH.read_text(encoding="utf-8"))
 HISTORY_SCHEMA = json.loads(HISTORY_SCHEMA_PATH.read_text(encoding="utf-8"))
 REGISTRY = Registry().with_resource(
     PLAN_URN, Resource.from_contents(PLAN_SCHEMA, default_specification=DRAFT202012))
+REGISTRY = REGISTRY.with_resource(
+    EDIT_PLAN_URN,
+    Resource.from_contents(EDIT_PLAN_SCHEMA, default_specification=DRAFT202012))
 HISTORY_VALIDATOR = jsonschema.Draft202012Validator(HISTORY_SCHEMA, registry=REGISTRY)
 PLAN_VALIDATOR = jsonschema.Draft202012Validator(PLAN_SCHEMA)
 MAPPING_VALIDATOR = jsonschema.Draft202012Validator(

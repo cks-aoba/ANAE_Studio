@@ -24,7 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from .programming import ALLOWED_OPERATIONS, check_code_size, validate_operations
+from .programming import (ALLOWED_OPERATIONS, check_code_size,
+                          validate_operations)
 from .sandbox import (
     MODE_APPCONTAINER,
     MODE_JOB_ONLY,
@@ -296,7 +297,8 @@ class ExecutionService:
                   base_revision: Mapping[str, Any],
                   operations: Sequence[Mapping[str, Any]],
                   task_id: Optional[str] = None,
-                  cancel_event: Optional[Any] = None) -> ExecutionOutcome:
+                  cancel_event: Optional[Any] = None,
+                  allowed: Optional[Sequence[str]] = None) -> ExecutionOutcome:
         task_id = task_id or "exec-" + uuid.uuid4().hex[:16]
         started = time.monotonic()
         base_graph = (base_document or {}).get("graph") if isinstance(base_document, Mapping) \
@@ -312,7 +314,11 @@ class ExecutionService:
                 }])
         # 1) host pre-validation runs on the authoritative catalog, before any
         #    process is started. Unknown/out-of-range operations never reach it.
-        pre = validate_operations(None, self.catalog, base_graph, operations)
+        # M3-05: iterative edits may remove structures; the caller passes the
+        # edit whitelist. The default stays the creation whitelist.
+        whitelist = tuple(allowed) if allowed is not None else ALLOWED_OPERATIONS
+        pre = validate_operations(None, self.catalog, base_graph, operations,
+                                  allowed=whitelist)
         if pre:
             return ExecutionOutcome(
                 status="failed", task_id=task_id, mode=self.capability().mode,
@@ -321,7 +327,7 @@ class ExecutionService:
                 timings={"wallMs": int((time.monotonic() - started) * 1000)})
         for index, operation in enumerate(operations):
             kind = operation.get("type") if isinstance(operation, Mapping) else None
-            if kind not in ALLOWED_OPERATIONS:
+            if kind not in whitelist:
                 return ExecutionOutcome(
                     status="failed", task_id=task_id, mode=self.capability().mode,
                     isolation=self.capability().to_dict(), operations=list(operations),
@@ -329,7 +335,7 @@ class ExecutionService:
                         "severity": "error", "code": "UNKNOWN_OPERATION",
                         "operationIndex": index + 1, "operationType": str(kind),
                         "message": f"不支持的操作类型 {kind!r}。",
-                        "suggestion": "使用白名单中的四类操作。",
+                        "suggestion": "使用白名单中的操作：" + " / ".join(whitelist) + "。",
                         "repairable": False,
                     }], stop_reason=STOP_VALIDATION)
         capability = self.capability()

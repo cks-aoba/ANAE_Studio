@@ -370,3 +370,15 @@ SoundGraph 仍然是可执行声音程序的公共表示，SoundPlan 只是绑�
 - Schema：[sound-plan.v1.schema.json](sound-plan.v1.schema.json)
 - 类型：[packages/anae-api-client/src/sound-plan.ts](../../packages/anae-api-client/src/sound-plan.ts)
 - 决策：[ADR 0013](../adr/0013-sound-plan-driven-authoring.md)
+
+## M3-05 之后：原计划与局部编辑的关系
+
+- SoundPlan 仍是"一次创作的设计提案"，应用后正文与 `appliedRevision` 保持不可变；
+- 局部修改由 [SoundEditPlan](sound-edit-plan.md) 表达，不重新生成 SoundPlan；
+- 每次编辑成功后，宿主把原计划的映射按**编辑后的候选图**重新核对，写入编辑记录的
+  `editPlan.planMapping` 与草稿 `mapping`；`plan.mapping` 事件带 `editId` 与
+  `evaluatedFor: "edit-candidate"`，`plan.partial` 如实说明原计划与当前图的差异；
+- 若用户手工改过工程，编辑上下文中的计划标 `stale: true`，目标定位以当前真实图为准；
+- `GET /agent/plans` 仍返回原计划（映射为当前图）；完整修改历程在 `GET /agent/edits` 与历史
+  `edits[]` 中。映射只证明结构对应，不证明听感；`targets.parameters` 在参数被包络自动化时
+  只改静态值可能不改变听感，宿主会给出 `EDIT_PARAMETER_UNDER_ENVELOPE` 非阻断提示。

@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from . import soundplan
+from . import editplan, soundplan
 
 MAX_PLAN_SUMMARY_CHARS = 400
 MAX_CATALOG_CHARS = 48 * 1024
@@ -35,12 +35,17 @@ CATALOG_BEGIN = "BEGIN_ANAE_CATALOG"
 CATALOG_END = "END_ANAE_CATALOG"
 PLAN_BEGIN = "BEGIN_ANAE_PLAN"
 PLAN_END = "END_ANAE_PLAN"
+EDIT_PLAN_BEGIN = "BEGIN_ANAE_EDIT_PLAN"
+EDIT_PLAN_END = "END_ANAE_EDIT_PLAN"
+EDIT_CONTEXT_BEGIN = "BEGIN_ANAE_EDIT_CONTEXT"
+EDIT_CONTEXT_END = "END_ANAE_EDIT_CONTEXT"
 
 # ---------------------------------------------------------------------------
 # Skill text. Versioned with the contract; M3-04 · skill v1.
 # ---------------------------------------------------------------------------
 
 SKILL_VERSION = "sound-planning/1"
+EDIT_SKILL_VERSION = "sound-editing/1"
 
 PLAN_SKILL = """ANAE-TASK:sound-plan
 你是 ANAE Studio 的声音设计规划师。用户会用自然语言描述想要的声音。
@@ -119,6 +124,85 @@ GENERATION_SKILL = """ANAE-TASK:sound-program
 7. 如果计划里要求的某一部分确实无法用现有模块表达，不要发明模块：跳过它，并在
    summary 里说明跳过了什么。
 8. 如果给出「上一版校验诊断」，逐条修正后重新输出完整 operations。
+"""
+
+EDIT_PLAN_SKILL = """ANAE-TASK:sound-edit-plan
+你是 ANAE Studio 的局部编辑规划师。用户正在**已有的**声音工程上继续创作；
+你要先产出一份结构化的局部编辑计划（SoundEditPlan），说明这一轮到底改什么、不改什么。
+
+一、铁律
+1. 只做用户要求的那一处或那几处修改。**禁止**重新设计、重建或替换整个工程；
+   本轮的编辑计划不支持整图替换，写了也过不了宿主校验。
+2. 当前工程文档是唯一真源，可能已被用户手工改过；不要用旧计划覆盖当前工程。
+3. 你只能声明受限操作能表达的修改：已有节点的参数、已有参数的包络（automatable=true）、
+   新增节点、删除明确要求删除的节点、新增/删除连线、修改输出。不能改已有节点的模块、
+   不能改工程层、不能改时间线事件、不能改锁定内容。
+4. 只使用宿主提供的真实模块目录与当前工程中真实存在的节点、参数、端口。
+5. 用户明确说「保留 / 不要动 / 其他不变」的对象写进 preserve；你自己推断的写进 assumptions。
+
+二、怎么定位目标
+1. 优先用「当前已应用的声音计划（SoundPlan）」的逻辑声层与它的映射定位；
+   没有计划或计划已与当前工程不一致时，按当前工程真实节点（id、模块、参数、连线）定位。
+2. 用户说「刚才那层」「它」等指代时，参考「上一次编辑记录」的目标与最近对话；
+   仍不能唯一确定时，输出 clarify，不要猜。
+3. 一个目标如果对应多个合理候选，且用户没有明确指定，也必须 clarify。
+   能唯一确定时直接给计划，不要反复询问。
+
+三、共享结构
+1. 如果修改的节点/连线会影响其他声层（共享混音、共享效果、共享输出、共享包络，
+   或新增输入接到已有节点），必须写进 sharedImpact：nodeId、effect（additive 表示只增加
+   输入/容量、不改变已有输入的路由；modifies 表示会改变已有信号）、affectsLayerIds、reason。
+2. 若用户要求保留的声层会受到修改影响，不要试图绕过：改用只属于目标声层的节点，
+   或输出 clarify 说明影响与可选方案。
+
+四、输出格式
+只输出一个 JSON 对象，不要 Markdown 代码块，不要解释文字：
+{"summary": "一句话说明本轮编辑", "editPlan": { ...SoundEditPlan... }}
+必须包含：schemaVersion="1.0"、intent（summary、editType：parameter|envelope|structure|clarify）、
+targets（layers/nodes/parameters/envelopes/newNodes/removeNodes/newConnections/removeConnections/output）、
+preserve（layers/nodes/parameters/connections）、sharedImpact、expectedChanges。
+不需要改的数组给空数组；output 不改时给 null。
+不要写 editId、editRevision、createdAt、status、project、draftId、appliedRevision、scopeCheck
+—— 这些由宿主决定。
+信息不足时输出：{"summary": "...", "editPlan": {"schemaVersion": "1.0",
+"intent": {"summary": "...", "editType": "clarify"},
+"clarification": {"needed": true, "question": "要问用户的问题",
+"candidates": [{"kind": "layer|node|parameter", "id": "...", "label": "...", "reason": "..."}]}}},
+其他数组留空；此时不要声明任何 targets。
+
+五、包络与参数
+1. 若目标参数已由包络（envelopes）自动化，只改静态值可能不改变实际听感。
+   要改变声音时，请把该参数的包络写进 targets.envelopes（时间点与数值照实际意图给出）；
+   宿主会同时核对其静态值与包络。
+2. 参数值必须落在真实模块目录的 minimum/maximum 之间；不确定具体数值时可以把
+   expectedValue 留空，由后续受限操作给出最终值。
+"""
+
+EDIT_GENERATION_SKILL = """ANAE-TASK:sound-edit-program
+你是 ANAE Studio 的声音程序助手。宿主已经校验过本轮的局部编辑计划（SoundEditPlan），
+你的任务是把这份**局部差量**落实成受限的图操作，而不是重新设计或重建声音。
+
+规则：
+1. 只修改编辑计划 targets 中声明的对象。计划没写到的节点、参数、包络、连线必须保持原样。
+2. 只能使用以下七类操作（timeline.add 等其余操作本轮局部编辑不使用）：
+   - {"type":"node.add","node":{"id","moduleId","moduleVersion","layerId","parameters":{}}}
+   - {"type":"node.remove","nodeId"}
+   - {"type":"connection.add","connection":{"id","from":{"nodeId","portId"},"to":{"nodeId","portId"}}}
+   - {"type":"connection.remove","connectionId"}
+   - {"type":"parameter.set","nodeId","parameterId","value"}
+   - {"type":"envelope.set","nodeId","parameterId","points":[{"timeSeconds","value"}]}
+   - {"type":"output.set","output":{"nodeId","portId"}}
+   node.remove / connection.remove 只用于计划 targets.removeNodes / removeConnections 里明确列出的对象；
+   删除节点前先删除它的连线；不要用「删掉再重建」冒充局部修改。
+3. 新增节点必须与 targets.newNodes 的 nodeId/moduleId/moduleVersion 完全一致，并给出全部参数
+   （缺的用模块默认值补齐也可以，但新节点所有参数都必须合法）。
+4. 新增连线必须与 targets.newConnections 的 connectionId、from、to 完全一致；端口方向必须匹配。
+5. 要修改的参数写 parameter.set；计划的 targets.envelopes 用 envelope.set 落实，时间点严格递增、
+   数值在合法范围内。不要顺手改动计划外的参数或包络。
+6. 不要删除、修改计划外的任何东西，不要修改锁定内容，不要改模块与工程层。
+7. 宿主会对比候选工程与当前工程的真实差异；超出计划的改动会被拒绝并要求你重做。
+8. 只输出一个 JSON 对象：{"summary": "一句话说明本次落实", "operations": [ ... ]}。
+9. 如果给出「上一版校验诊断」，逐条修正后重新输出完整 operations。
 """
 
 # ---------------------------------------------------------------------------
@@ -300,6 +384,238 @@ def _prompt_plan(plan: Mapping[str, Any]) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Iterative editing (M3-05): edit-plan prompt and edit-generation prompt
+# ---------------------------------------------------------------------------
+
+
+def _edit_graph_text(graph: Mapping[str, Any], *, limit_nodes: int = 80) -> str:
+    """The live graph as the edit planner sees it: real ids, values and locks."""
+
+    layers = {
+        str(layer.get("id")): layer for layer in graph.get("layers") or []
+        if isinstance(layer, Mapping)}
+    nodes = []
+    for node in (graph.get("nodes") or [])[:limit_nodes]:
+        if not isinstance(node, Mapping):
+            continue
+        layer_id = str(node.get("layerId") or "main")
+        layer_locked = bool((layers.get(layer_id) or {}).get("locked"))
+        nodes.append({
+            "id": node.get("id"), "moduleId": node.get("moduleId"),
+            "moduleVersion": node.get("moduleVersion"), "layerId": layer_id,
+            "locked": bool(node.get("locked")) or layer_locked,
+            "parameters": dict(node.get("parameters") or {}),
+            "envelopes": dict(node.get("envelopes") or {}),
+        })
+    connections = []
+    for connection in graph.get("connections") or []:
+        if not isinstance(connection, Mapping):
+            continue
+        from_port = connection.get("from") or {}
+        to_port = connection.get("to") or {}
+        connections.append({
+            "id": connection.get("id"),
+            "from": {"nodeId": from_port.get("nodeId"), "portId": from_port.get("portId")},
+            "to": {"nodeId": to_port.get("nodeId"), "portId": to_port.get("portId")},
+        })
+    return json.dumps({
+        "graphId": graph.get("graphId"),
+        "revision": graph.get("revision"),
+        "layers": [{"id": layer.get("id"), "name": layer.get("name"),
+                    "locked": bool(layer.get("locked"))}
+                   for layer in graph.get("layers") or [] if isinstance(layer, Mapping)],
+        "output": graph.get("output"),
+        "nodes": nodes,
+        "connections": connections,
+        "timeline": graph.get("timeline") or [],
+    }, ensure_ascii=False, separators=(",", ":"))
+
+
+def _edit_applied_plan_text(applied_plan: Optional[Mapping[str, Any]],
+                            mapping: Optional[Mapping[str, Any]],
+                            *, current_revision: Optional[int] = None,
+                            stale: Optional[bool] = None) -> str:
+    """The applied SoundPlan as a targeting hint, with its freshness marked."""
+
+    if not isinstance(applied_plan, Mapping):
+        return "（本工程没有已应用的声音计划；请只按当前工程真实节点定位目标。）"
+    intent = applied_plan.get("intent") or {}
+    mapping_layers = {}
+    if isinstance(mapping, Mapping):
+        for layer in mapping.get("layers") or []:
+            if isinstance(layer, Mapping):
+                mapping_layers[str(layer.get("layerId"))] = [
+                    str(item) for item in layer.get("nodeIds") or []]
+    layers = []
+    for layer in applied_plan.get("layers") or []:
+        if not isinstance(layer, Mapping):
+            continue
+        layer_id = str(layer.get("layerId"))
+        layers.append({
+            "layerId": layer_id, "name": layer.get("name"),
+            "role": layer.get("role"),
+            "nodeIds": mapping_layers.get(layer_id, []),
+        })
+    mapping_revision = None
+    if isinstance(mapping, Mapping):
+        mapping_revision = mapping.get("graphRevision")
+    if stale is None:
+        stale = (mapping_revision is not None and current_revision is not None
+                 and mapping_revision != current_revision)
+    payload = {
+        "planId": applied_plan.get("planId"),
+        "summary": intent.get("summary"),
+        "designType": intent.get("designType"),
+        "requestText": intent.get("requestText"),
+        "layers": layers,
+        "sharedNodeIds": [
+            str(node.get("nodeId")) for node in applied_plan.get("sharedNodes") or []
+            if isinstance(node, Mapping)],
+        "output": applied_plan.get("output"),
+        "mappingGraphRevision": mapping_revision,
+        "currentGraphRevision": current_revision,
+        "stale": stale,
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _recent_text(recent_messages: Sequence[Mapping[str, Any]], *, limit: int = 6,
+                 per_message: int = 500) -> str:
+    lines = []
+    for message in list(recent_messages)[-limit:]:
+        if not isinstance(message, Mapping):
+            continue
+        role = message.get("role") or message.get("author") or "user"
+        text = message.get("text") or message.get("content") or ""
+        if not isinstance(text, str) or text.strip() == "":
+            continue
+        lines.append(f"- {role}: {text.strip()[:per_message]}")
+    return "\n".join(lines) if lines else "（没有更早的对话记录）"
+
+
+def build_edit_plan_prompt(instruction: str,
+                           catalog: Sequence[Mapping[str, Any]],
+                           graph: Mapping[str, Any], *,
+                           revision: Optional[Mapping[str, Any]] = None,
+                           applied_plan: Optional[Mapping[str, Any]] = None,
+                           mapping: Optional[Mapping[str, Any]] = None,
+                           last_edit: Optional[Mapping[str, Any]] = None,
+                           recent_messages: Sequence[Mapping[str, Any]] = (),
+                           context_note: str = "",
+                           plan_stale: Optional[bool] = None) -> List[dict]:
+    """Messages for the single edit-planning call on an existing project."""
+
+    from .programming import MAX_INSTRUCTION_CHARS
+
+    if not isinstance(instruction, str) or instruction.strip() == "":
+        raise PlanningError("INVALID_REQUEST", "局部编辑需要一段文字需求。")
+    if len(instruction) > MAX_INSTRUCTION_CHARS:
+        raise PlanningError("INVALID_REQUEST",
+                            f"需求超过 {MAX_INSTRUCTION_CHARS} 个字符。")
+    current_revision = (revision or {}).get("graphRevision")
+    if current_revision is None and isinstance(graph.get("revision"), int):
+        current_revision = graph.get("revision")
+    baseline = json.dumps({
+        "graphId": (revision or {}).get("graphId") or graph.get("graphId"),
+        "graphRevision": current_revision,
+        "definitionRevision": (revision or {}).get("definitionRevision"),
+    }, ensure_ascii=False, separators=(",", ":"))
+    plan_text = _edit_applied_plan_text(applied_plan, mapping,
+                                        current_revision=current_revision,
+                                        stale=plan_stale)
+    last_text = json.dumps(last_edit, ensure_ascii=False, separators=(",", ":")) \
+        if isinstance(last_edit, Mapping) else "（没有之前的编辑记录）"
+    extra = f"\n补充上下文：{context_note.strip()}\n" if context_note.strip() else ""
+    return [
+        {"role": "system", "content": EDIT_PLAN_SKILL},
+        {"role": "user", "content": (
+            f"用户本轮需求：{instruction.strip()}\n"
+            f"{extra}\n"
+            f"编辑基线（必须与当前工程一致）：{baseline}\n\n"
+            f"当前工程（唯一真源；locked=true 的节点/参数不能修改）：\n"
+            f"{EDIT_CONTEXT_BEGIN}\n{_edit_graph_text(graph)}\n{EDIT_CONTEXT_END}\n\n"
+            f"当前已应用的声音计划（仅用于定位逻辑声层；stale=true 表示它对应的图修订已过期，"
+            f"以当前工程为准，不要用旧计划覆盖用户刚才的修改）：\n{plan_text}\n\n"
+            f"上一次编辑记录：\n{last_text}\n\n"
+            f"最近对话：\n{_recent_text(recent_messages)}\n\n"
+            f"可用模块目录（新增节点只能来自这里，id@version 必须精确匹配）：\n"
+            f"{CATALOG_BEGIN}\n{_catalog_text(catalog)}\n{CATALOG_END}\n\n"
+            "请按 skill 只输出 {\"summary\": ..., \"editPlan\": ...} 这一个 JSON 对象；"
+            "若信息不足以确定目标，输出 clarification.needed=true。")},
+    ]
+
+
+def build_edit_generation_prompt(instruction: str,
+                                 catalog: Sequence[Mapping[str, Any]],
+                                 graph: Mapping[str, Any],
+                                 edit_plan: Mapping[str, Any], *,
+                                 diagnostics: Optional[Sequence[Mapping[str, Any]]] = None,
+                                 previous_operations: Optional[Sequence[Mapping[str, Any]]] = None,
+                                 applied_plan: Optional[Mapping[str, Any]] = None
+                                 ) -> List[dict]:
+    """Messages for the edit-generation call: the validated edit plan is the input."""
+
+    from .programming import MAX_INSTRUCTION_CHARS, _repair_text
+
+    if not isinstance(instruction, str) or instruction.strip() == "":
+        raise PlanningError("INVALID_REQUEST", "局部编辑需要一段文字需求。")
+    if len(instruction) > MAX_INSTRUCTION_CHARS:
+        raise PlanningError("INVALID_REQUEST",
+                            f"需求超过 {MAX_INSTRUCTION_CHARS} 个字符。")
+    targets = edit_plan.get("targets") or {}
+    preserve = edit_plan.get("preserve") or {}
+    edit_text = json.dumps({
+        "intent": edit_plan.get("intent"),
+        "targets": targets,
+        "preserve": preserve,
+        "sharedImpact": edit_plan.get("sharedImpact") or [],
+        "expectedChanges": edit_plan.get("expectedChanges") or [],
+        "constraints": edit_plan.get("constraints") or {},
+        "baseGraphRevision": edit_plan.get("baseGraphRevision"),
+    }, ensure_ascii=False, separators=(",", ":"))
+    graph_text = _edit_graph_text(graph)
+    repair = _repair_text(diagnostics, previous_operations)
+    legacy = ""
+    if isinstance(applied_plan, Mapping):
+        layer_map = _layer_mapping_for_prompt(applied_plan)
+        if layer_map:
+            legacy = ("已应用声音计划的逻辑声层 → 节点（仅作定位参考）：\n"
+                      + json.dumps(layer_map, ensure_ascii=False,
+                                   separators=(",", ":")) + "\n\n")
+    return [
+        {"role": "system", "content": EDIT_GENERATION_SKILL},
+        {"role": "user", "content": (
+            f"用户本轮需求：{instruction.strip()}\n\n"
+            f"宿主已校验的局部编辑计划（SoundEditPlan，必须严格按它落实）：\n"
+            f"{EDIT_PLAN_BEGIN}\n{edit_text}\n{EDIT_PLAN_END}\n\n"
+            f"{legacy}"
+            f"当前工程（SoundGraph，局部修改的基线）：\n{graph_text}\n\n"
+            f"可用模块目录（唯一允许的来源）：\n"
+            f"{CATALOG_BEGIN}\n{_catalog_text(catalog)}\n{CATALOG_END}\n\n"
+            + (repair + "\n\n" if repair else "")
+            + "请只输出 {\"summary\": ..., \"operations\": [...]} 这一个 JSON 对象；"
+              "只改动编辑计划声明的对象。")},
+    ]
+
+
+def _layer_mapping_for_prompt(applied_plan: Mapping[str, Any]) -> Dict[str, List[str]]:
+    mapping = applied_plan.get("mapping")
+    result: Dict[str, List[str]] = {}
+    if isinstance(mapping, Mapping):
+        for layer in mapping.get("layers") or []:
+            if isinstance(layer, Mapping) and isinstance(layer.get("layerId"), str):
+                result[str(layer["layerId"])] = [
+                    str(item) for item in layer.get("nodeIds") or []]
+    if not result:
+        for layer in applied_plan.get("layers") or []:
+            if isinstance(layer, Mapping) and isinstance(layer.get("layerId"), str):
+                result[str(layer["layerId"])] = [
+                    str(node.get("nodeId")) for node in layer.get("nodes") or []
+                    if isinstance(node, Mapping)]
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Parsing the model reply
 # ---------------------------------------------------------------------------
 
@@ -406,3 +722,61 @@ def plan_request_text(instruction: str, plan: Mapping[str, Any]) -> str:
 
     text = instruction.strip()
     return text[:soundplan.MAX_REQUEST_TEXT]
+
+
+def parse_edit_plan_reply(text: str) -> Dict[str, Any]:
+    """Extract ``{summary, editPlan}`` from the edit-planning reply.
+
+    Parsing only: the returned body is untrusted until
+    :func:`editplan.validate_edit_plan` accepts it.
+    """
+
+    if not isinstance(text, str) or text.strip() == "":
+        raise PlanningError("EDIT_PLAN_INVALID", "模型没有返回局部编辑计划。")
+    body = _strip_fence(text)
+    payload: Any = None
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        candidate = _extract_first_object(body)
+        if candidate is None:
+            raise PlanningError(
+                "EDIT_PLAN_INVALID",
+                "模型输出里没有可解析的 SoundEditPlan JSON 对象。") from None
+        try:
+            payload = json.loads(candidate)
+        except json.JSONDecodeError as error:
+            raise PlanningError(
+                "EDIT_PLAN_INVALID",
+                f"模型输出的编辑计划 JSON 不合法：{error.msg}。") from None
+    if not isinstance(payload, Mapping):
+        raise PlanningError("EDIT_PLAN_INVALID", "模型输出必须是 JSON 对象。")
+    summary = payload.get("summary", "")
+    if not isinstance(summary, str):
+        summary = ""
+    summary = summary.strip()[:MAX_PLAN_SUMMARY_CHARS]
+    plan = payload.get("editPlan")
+    if plan is None:
+        if "operations" in payload:
+            raise PlanningError(
+                "EDIT_PLAN_INVALID",
+                "模型返回的是图操作（operations），不是局部编辑计划（editPlan）。")
+        if "plan" in payload and isinstance(payload.get("plan"), Mapping):
+            raise PlanningError(
+                "EDIT_PLAN_INVALID",
+                "模型返回的是完整声音设计计划（plan），本轮需要的是局部编辑计划（editPlan）。")
+        plan = {key: value for key, value in payload.items()
+                if key not in ("summary", "operations")}
+    if not isinstance(plan, Mapping):
+        raise PlanningError("EDIT_PLAN_INVALID", "编辑计划必须是一个 JSON 对象。")
+    if "schemaVersion" not in plan:
+        plan = {**dict(plan), "schemaVersion": editplan.SCHEMA_VERSION}
+    if "intent" not in plan and summary:
+        plan = {**dict(plan), "intent": {"summary": summary}}
+    return {"summary": summary, "editPlan": dict(plan)}
+
+
+def edit_request_text(instruction: str) -> str:
+    """The user's own words for this edit, as the host records them."""
+
+    return instruction.strip()[:editplan.MAX_REQUEST_TEXT]
