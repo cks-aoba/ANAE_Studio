@@ -1,6 +1,6 @@
 # ANAE Studio 当前状态
 
-2026-12-14 · **M3-05 独立验收未通过，待 M3-05a 修复历史清空与上下文隔离**。M3-04a 独立复验通过，M3-04 技术验收通过（I-019 至 I-021 已关闭）；M3-03 技术验收通过；M3-02g（I-013）已通过定向复验；M3-02f（I-010）与 M3-03a（I-011）保持通过。
+2026-12-14 · **M3-05 独立验收未通过，待 M3-05a 修复历史隔离并完成新版 Studio 对接**。M3-04a 独立复验通过，M3-04 技术验收通过（I-019 至 I-021 已关闭）；M3-03 技术验收通过；M3-02g（I-013）已通过定向复验；M3-02f（I-010）与 M3-03a（I-011）保持通过。
 
 2026-12-14 · [M3-05 交付报告](development/m3-05-iterative-editing.md) · [新前端对接材料](development/m3-05-frontend-handoff.md) · [SoundEditPlan 契约](contracts/sound-edit-plan.md) · [ADR 0014](adr/0014-iterative-local-editing.md)
 

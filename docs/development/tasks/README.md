@@ -8,13 +8,13 @@
 
 [M3 单人开发顺序和演示目标](../m3-execution-review.md)已更新。M3-01 模拟服务技术复验通过，真实云端及本地模型待实测。
 
-M3-04a 独立复验通过，M3-04 技术验收通过。M3-05 独立验收未通过，待 M3-05a 修复历史清空与上下文隔离：[报告](../m3-05-iterative-editing.md) · [新前端交接](../m3-05-frontend-handoff.md)。[M3-04a 报告](../m3-04a-sound-planning-repair.md) · [M3-02g 报告](../m3-02g-history-save.md)
+M3-04a 独立复验通过，M3-04 技术验收通过。M3-05 独立验收未通过，待 M3-05a 修复历史隔离并完成新版 Studio 对接：[报告](../m3-05-iterative-editing.md) · [新前端交接](../m3-05-frontend-handoff.md)。[M3-04a 报告](../m3-04a-sound-planning-repair.md) · [M3-02g 报告](../m3-02g-history-save.md)
 
 返修编号沿用主任务号，按小写字母顺延，各主任务独立计数。一次返修涉及多个主任务时分别编号。保留历史编号，不复用已占用后缀。M3-02a 至 c 是原开发子任务，d 为首次返修，e 为同秒写入和另存为，f 为历史冲突，g 为同路径保存。M3-03a 为隔离失败处理。
 
 | 顺序 | 任务 | 范围及通过条件 |
 | --- | --- | --- |
-| 待返修 M3-05a | [M3-05 多轮局部编辑](m3-05-iterative-editing.md) | 局部编辑计划与宿主范围/保留/共享核对、受限增量操作（含节点/连线删除）、可试听探测、A/B 预览、`edits[]` 历史与新前端交接材料；旧 Studio 验证 `iterative-editing` 7/7。Programmer 自测通过：[交付报告](../m3-05-iterative-editing.md) · [新前端交接](../m3-05-frontend-handoff.md) · [SoundEditPlan 契约](../../contracts/sound-edit-plan.md) · [ADR 0014](../../adr/0014-iterative-local-editing.md)。 |
+| 待联合交付 M3-05a | [M3-05 多轮局部编辑](m3-05-iterative-editing.md) | 局部编辑计划与宿主范围/保留/共享核对、受限增量操作（含节点/连线删除）、可试听探测、A/B 预览、`edits[]` 历史与新前端交接材料；旧 Studio 验证 `iterative-editing` 7/7。Programmer 自测通过：[交付报告](../m3-05-iterative-editing.md) · [新前端交接](../m3-05-frontend-handoff.md) · [SoundEditPlan 契约](../../contracts/sound-edit-plan.md) · [ADR 0014](../../adr/0014-iterative-local-editing.md)。 |
 | 技术验收通过（M3-04a） | [M3-04 Sound Planning](m3-04-sound-planning.md) | 版本化 SoundPlan 契约与宿主校验、计划驱动的受限 SDK 编程、计划↔候选工程映射核对、`plan.*` 事件与 Studio 计划卡、按运行的 `.anae` 历史计划恢复。独立验收发现 I-019（P1 映射误报）、I-020（Schema 偏差）、I-021（试听后应用超时）；M3-04a 已修复前两项、判定第三项为自动化缺陷。Programmer 自测通过：[M3-04a 报告](../m3-04a-sound-planning-repair.md) · [M3-04 报告](../m3-04-sound-planning.md) · [契约](../../contracts/sound-plan.md) · [ADR 0013](../../adr/0013-sound-plan-driven-authoring.md)。 |
 | 技术复验通过 | [M3-02 工程创作历史与 SDK 编程](m3-02-sdk-programming.md) | 02a 契约 → 02b 持久化 → 02c SDK 草稿；第二轮 P0 同秒历史覆盖、P1 另存为历史同步已修复并覆盖真实 HTTP/磁盘/浏览器。 |
 | 技术复验通过 | [M3-03 Script Execution](m3-03-script-execution.md) | 隔离执行进程（AppContainer + Job Object）、宿主二次校验、结构化诊断与有限自动修复、真实事件执行面板、草稿试听与确认应用。Python 915 运行、Node 817、agent-draft 浏览器 12/12、隔离与宿主复核专项 13/13。 |
