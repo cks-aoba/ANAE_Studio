@@ -214,6 +214,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     # not have to send it.
     project_edits: Dict[str, Dict[str, Any]] = {}
     edits_lock = threading.RLock()
+    # M3-05a (I-027): every project identity has a history *generation*. An
+    # explicit history clear bumps it, so no in-memory record, in-flight task or
+    # stale browser bundle from the previous generation can resurrect a cleared
+    # record into queries, model prompts or disk.
+    history_generations: Dict[str, int] = {}
+    # Record ids that belonged to a cleared history, per project identity. A
+    # stale window that still holds the old bundle must not write them back.
+    cleared_record_ids: Dict[str, Dict[str, set]] = {}
+    history_lock = threading.RLock()
     # M3-05: the router classifies create vs edit. The Studio's frozen frontend
     # only forwards the instruction, so the route decision is remembered briefly
     # and matched by (session, instruction) when the draft task starts.
@@ -365,6 +374,102 @@ def create_app(*, module_catalog_path: Optional[str] = None,
 
     def session_lock(entry: dict) -> "threading.RLock":
         return entry.get("lock") or lock
+
+    # -- M3-05a: history generations ------------------------------------
+    # A *project identity* is the canonical file path. Unsaved projects get a
+    # session-scoped identity so their in-memory records still obey the same
+    # rules (a clear of an unsaved project is a no-op, but a save re-keys them).
+
+    def project_key_for(entry: Optional[dict]) -> Optional[str]:
+        if entry is None:
+            return None
+        key = entry.get("pathKey")
+        if isinstance(key, str) and key:
+            return key
+        session = entry.get("session")
+        session_id = getattr(session, "session_id", None)
+        return f"session:{session_id}" if isinstance(session_id, str) else None
+
+    def current_generation(key: Optional[str]) -> int:
+        if not isinstance(key, str) or not key:
+            return 0
+        with history_lock:
+            return int(history_generations.get(key, 0))
+
+    def bump_generation(key: str) -> int:
+        with history_lock:
+            value = int(history_generations.get(key, 0)) + 1
+            history_generations[key] = value
+            return value
+
+    def note_cleared_ids(key: str, *, edits: Any = (), plans: Any = (),
+                         drafts: Any = (), conversations: Any = (),
+                         runs: Any = ()) -> None:
+        with history_lock:
+            bucket = cleared_record_ids.setdefault(key, {
+                "edits": set(), "plans": set(), "drafts": set(),
+                "conversations": set(), "runs": set()})
+            for name, values in (("edits", edits), ("plans", plans),
+                                 ("drafts", drafts), ("conversations", conversations),
+                                 ("runs", runs)):
+                for value in values:
+                    if isinstance(value, str) and value:
+                        bucket[name].add(value)
+                # Keep the tombstone set bounded; the oldest ids fall out first.
+                if len(bucket[name]) > 400:
+                    bucket[name] = set(list(bucket[name])[-400:])
+
+    def cleared_ids(key: Optional[str]) -> Dict[str, set]:
+        if not isinstance(key, str) or not key:
+            return {name: set() for name in
+                    ("edits", "plans", "drafts", "conversations", "runs")}
+        with history_lock:
+            bucket = cleared_record_ids.get(key)
+            return {name: set(bucket.get(name, set())) for name in
+                    ("edits", "plans", "drafts", "conversations", "runs")} \
+                if bucket else {name: set() for name in
+                                ("edits", "plans", "drafts", "conversations", "runs")}
+
+    def tag_memory_record(record: Dict[str, Any], entry: Optional[dict]) -> bool:
+        """Stamp an in-memory record with its generation; false if stale."""
+
+        key = project_key_for(entry)
+        if key is None:
+            return False
+        record["historyKey"] = key
+        record["historyGeneration"] = current_generation(key)
+        return True
+
+    def record_visible(record: Mapping[str, Any], entry: Optional[dict]) -> bool:
+        """A memory record belongs to the current generation of this project."""
+
+        key = project_key_for(entry)
+        if key is None:
+            return False
+        if record.get("historyKey") != key:
+            return False
+        return record.get("historyGeneration") == current_generation(key)
+
+    def entry_for_session(session_id: Any) -> Optional[dict]:
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        return session_for(session_id)
+
+    def rekey_session_records(session_id: str, entry: dict) -> None:
+        """After a save/save-as the session's records follow the new identity."""
+
+        key = project_key_for(entry)
+        generation = current_generation(key)
+        with edits_lock:
+            for record in project_edits.values():
+                if record.get("sessionId") == session_id:
+                    record["historyKey"] = key
+                    record["historyGeneration"] = generation
+        with plans_lock:
+            for record in project_plans.values():
+                if record.get("sessionId") == session_id:
+                    record["historyKey"] = key
+                    record["historyGeneration"] = generation
 
     def mutation_id(body: Mapping[str, Any], key: str,
                     operations: list) -> tuple[Optional[str], str]:
@@ -798,6 +903,10 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     del path_owners[old_key]
                 path_owners[saved_key] = session.session_id
                 entry["pathKey"] = saved_key
+        # M3-05a: records created while the project was unsaved (or under the
+        # previous identity during save-as) follow the session to the new
+        # project identity instead of disappearing from the edit history.
+        rekey_session_records(session.session_id, entry)
         post_save_sha = saved["value"].get("sha256")
         if isinstance(post_save_sha, str) and post_save_sha:
             trusted_shas.add(post_save_sha)
@@ -1021,6 +1130,59 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             entry.setdefault("trustedFileShas", set()).add(current_sha)
         return value_response(written)
 
+    def _invalidate_history_generation(entry: dict, *,
+                                       captured: Mapping[str, Any]) -> dict:
+        """Bump the project's history generation and drop its live records.
+
+        Used by an explicit clear (saved project) and by a clear on an unsaved
+        project, so no in-memory record, in-flight task or stale browser bundle
+        can resurrect cleared history (I-027).
+        """
+
+        key = project_key_for(entry)
+        if key is None:
+            return {"generation": 0, "clearedEditIds": 0}
+        disk = captured if isinstance(captured, Mapping) else {}
+        with edits_lock:
+            memory_edits = [record for record in project_edits.values()
+                            if record.get("historyKey") == key]
+        with plans_lock:
+            memory_plans = [record for record in project_plans.values()
+                            if record.get("historyKey") == key]
+        note_cleared_ids(
+            key,
+            edits=list(disk.get("edits") or [])
+            + [str(record.get("editId")) for record in memory_edits
+               if record.get("editId")],
+            plans=list(disk.get("plans") or [])
+            + [str((record.get("plan") or {}).get("planId"))
+               for record in memory_plans if (record.get("plan") or {}).get("planId")],
+            drafts=list(disk.get("drafts") or [])
+            + [str(record.get("draftId"))
+               for record in memory_edits if record.get("draftId")],
+            conversations=disk.get("conversations") or [],
+            runs=disk.get("runs") or [])
+        generation = bump_generation(key)
+        # Drop the live records of *every* session of this project identity
+        # (two windows on the same file share the generation).
+        with edits_lock:
+            for edit_id in [edit_id for edit_id, record in project_edits.items()
+                            if record.get("historyKey") == key]:
+                project_edits.pop(edit_id, None)
+        with plans_lock:
+            for plan_id in [plan_id for plan_id, record in project_plans.items()
+                            if record.get("historyKey") == key]:
+                project_plans.pop(plan_id, None)
+        # Pending drafts of the cleared generation stay usable for the project,
+        # but they may no longer add history records.
+        with drafts_lock:
+            for record in project_drafts.values():
+                if record.get("historyKey") == key:
+                    record["historyGeneration"] = generation
+                    record["historyCleared"] = True
+        return {"generation": generation,
+                "clearedEditIds": len(cleared_ids(key)["edits"])}
+
     @app.delete("/api/anae/v1/projects/{session_id}/project-history")
     def clear_project_history(session_id: str) -> JSONResponse:
         entry = session_for(session_id)
@@ -1028,8 +1190,37 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return _not_found(f"session {session_id} is not open.")
         session = entry["session"]
         path = session.path
+        key = project_key_for(entry)
         if not isinstance(path, str) or not path:
-            return value_response({"removed": False})
+            # No history file yet, but the session may hold in-memory records
+            # (unsaved project). Clearing still invalidates them so the Studio's
+            # history view, the model context and later saves stay consistent.
+            removed = _invalidate_history_generation(entry, captured={})
+            return value_response({"removed": False,
+                                   "historyGeneration": removed["generation"],
+                                   "clearedEditIds": removed["clearedEditIds"]})
+        # Remember exactly what is being cleared (disk + live memory) *before*
+        # deleting it, so a stale window or a late task cannot write it back.
+        disk_ids: Dict[str, Dict[str, list]] = {}
+        try:
+            snapshot = project_history.snapshot_for_api(
+                path, session.revision().get("graphId"))
+            bundle = snapshot.get("bundle") or {}
+            disk_ids = {
+                "edits": [str(item.get("editId")) for item in bundle.get("edits") or []
+                          if isinstance(item, Mapping) and item.get("editId")],
+                "plans": [str(item.get("planId")) for item in bundle.get("plans") or []
+                          if isinstance(item, Mapping) and item.get("planId")],
+                "drafts": [str(item.get("draftId")) for item in bundle.get("drafts") or []
+                           if isinstance(item, Mapping) and item.get("draftId")],
+                "conversations": [str(item.get("id"))
+                                  for item in bundle.get("conversations") or []
+                                  if isinstance(item, Mapping) and item.get("id")],
+                "runs": [str(item.get("runId")) for item in bundle.get("runs") or []
+                         if isinstance(item, Mapping) and item.get("runId")],
+            }
+        except Exception:  # noqa: BLE001 - a broken history is still clearable
+            disk_ids = {}
         try:
             cleared = project_history.clear_history(path)
         except HistoryError as error:
@@ -1040,6 +1231,10 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         current_sha = project_history.file_sha256(path)
         if isinstance(current_sha, str):
             entry.setdefault("trustedFileShas", set()).add(current_sha)
+        invalidated = _invalidate_history_generation(entry, captured=disk_ids)
+        cleared = dict(cleared)
+        cleared["historyGeneration"] = invalidated["generation"]
+        cleared["clearedEditIds"] = invalidated["clearedEditIds"]
         return value_response(cleared)
 
     # -- M3-02c: SDK-programming drafts --------------------------------
@@ -1089,10 +1284,20 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             for plan_id in list(project_plans)[:len(project_plans) - 60]:
                 project_plans.pop(plan_id, None)
 
-    def remember_plan(record: Dict[str, Any]) -> None:
+    def remember_plan(record: Dict[str, Any], *,
+                      expected_generation: Optional[int] = None) -> bool:
+        entry = entry_for_session(record.get("sessionId"))
+        key = project_key_for(entry)
+        if key is None:
+            return False
+        if expected_generation is not None and current_generation(key) != expected_generation:
+            return False
+        record["historyKey"] = key
+        record["historyGeneration"] = current_generation(key)
         with plans_lock:
             project_plans[record["plan"]["planId"]] = record
         trim_plans()
+        return True
 
     def update_plan_status(plan_id: Any, status: str, **fields: Any) -> Optional[dict]:
         """Advance a plan's lifecycle. Only the host ever writes these fields."""
@@ -1102,6 +1307,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         with plans_lock:
             record = project_plans.get(plan_id)
             if record is None:
+                return None
+            if not record_visible(record, entry_for_session(record.get("sessionId"))):
                 return None
             plan = record["plan"]
             if plan.get("status") in ("applied",) and status != "applied":
@@ -1118,9 +1325,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return record
 
     def session_plans(session_id: str) -> list:
+        entry = entry_for_session(session_id)
         with plans_lock:
             records = [record for record in project_plans.values()
-                       if record.get("sessionId") == session_id]
+                       if record.get("sessionId") == session_id
+                       and record_visible(record, entry)]
         records.sort(key=lambda item: str(item.get("createdAt") or ""))
         return [record["plan"] for record in records]
 
@@ -1147,10 +1356,27 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             for edit_id in list(project_edits)[:len(project_edits) - 60]:
                 project_edits.pop(edit_id, None)
 
-    def remember_edit(record: Dict[str, Any]) -> None:
+    def remember_edit(record: Dict[str, Any], *,
+                      expected_generation: Optional[int] = None) -> bool:
+        """Store an edit record for the *current* history generation only.
+
+        ``expected_generation`` is captured when an edit task starts: a task that
+        began before the user cleared the project history must never re-inject
+        its record afterwards.
+        """
+
+        entry = entry_for_session(record.get("sessionId"))
+        key = project_key_for(entry)
+        if key is None:
+            return False
+        if expected_generation is not None and current_generation(key) != expected_generation:
+            return False
+        record["historyKey"] = key
+        record["historyGeneration"] = current_generation(key)
         with edits_lock:
             project_edits[record["editId"]] = record
         trim_edits()
+        return True
 
     def update_edit_status(edit_id: Any, status: str, **fields: Any) -> Optional[dict]:
         """Advance an edit's lifecycle. Only the host ever writes these fields."""
@@ -1160,6 +1386,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         with edits_lock:
             record = project_edits.get(edit_id)
             if record is None:
+                return None
+            entry = entry_for_session(record.get("sessionId"))
+            if not record_visible(record, entry):
                 return None
             if record.get("status") in ("applied", "discarded", "expired") \
                     and status == "validated":
@@ -1179,14 +1408,41 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return record
 
     def edit_history_records(session_id: str) -> list:
-        """In-memory edit records of one session, in history-record shape."""
+        """In-memory edit records of one session, in history-record shape.
 
+        Only records from the current history generation survive: an explicit
+        clear invalidates everything created before it (I-027).
+        """
+
+        entry = entry_for_session(session_id)
         with edits_lock:
             records = [{key: record.get(key) for key in _EDIT_HISTORY_KEYS}
                        for record in project_edits.values()
-                       if record.get("sessionId") == session_id]
+                       if record.get("sessionId") == session_id
+                       and record_visible(record, entry)]
         records.sort(key=lambda item: str(item.get("createdAt") or ""))
         return records
+
+    def edit_records_for_session(session: Any, session_id: str) -> list:
+        """Every edit record the current generation may show or reference.
+
+        Display history = saved bundle + live memory, both filtered by the
+        history generation and the cleared-id tombstones. Order is by createdAt.
+        """
+
+        entry = entry_for_session(session_id)
+        cleared = cleared_ids(project_key_for(entry))
+        merged: Dict[str, dict] = {}
+        for record in saved_edits(session):
+            edit_id = record.get("editId")
+            if isinstance(edit_id, str) and edit_id and edit_id not in cleared["edits"]:
+                merged[edit_id] = record
+        for record in edit_history_records(session_id):
+            edit_id = record.get("editId")
+            if isinstance(edit_id, str) and edit_id:
+                merged[edit_id] = record
+        return sorted(merged.values(),
+                      key=lambda item: str(item.get("createdAt") or ""))
 
     def saved_edits(session: Any) -> list:
         """Edits stored in this project's history bundle (survive a restart)."""
@@ -1201,8 +1457,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return []
         if (snapshot.get("status") or {}).get("state") != "ok":
             return []
+        entry = entry_for_session(getattr(session, "session_id", None))
+        cleared = cleared_ids(project_key_for(entry))
         return [item for item in ((snapshot.get("bundle") or {}).get("edits") or [])
-                if isinstance(item, dict)]
+                if isinstance(item, dict)
+                and str(item.get("editId") or "") not in cleared["edits"]]
 
     def merge_history_edits(entry: dict, bundle: dict) -> dict:
         """Merge this project's edit records into a history bundle before write.
@@ -1218,13 +1477,18 @@ def create_app(*, module_catalog_path: Optional[str] = None,
 
         session = entry["session"]
         session_id = session.session_id
+        key = project_key_for(entry)
+        cleared = cleared_ids(key)
+        # A stale window still holding the pre-clear bundle must not write the
+        # cleared records back (I-027).
         merged: Dict[str, dict] = {}
         for item in (bundle.get("edits") if isinstance(bundle.get("edits"), list)
                      else []) or []:
-            if isinstance(item, dict) and isinstance(item.get("editId"), str):
+            if isinstance(item, dict) and isinstance(item.get("editId"), str) \
+                    and item["editId"] not in cleared["edits"]:
                 merged[item["editId"]] = item
         for item in saved_edits(session):
-            if isinstance(item.get("editId"), str):
+            if isinstance(item.get("editId"), str) and item["editId"] not in cleared["edits"]:
                 merged[item["editId"]] = item
         for record in edit_history_records(session_id):
             if isinstance(record.get("editId"), str):
@@ -1235,17 +1499,35 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             records = records[-project_history.MAX_EDITS:]
         result = dict(bundle)
         result["edits"] = records
+        raw_conversations = bundle.get("conversations")
+        if isinstance(raw_conversations, list):
+            result["conversations"] = [
+                item for item in raw_conversations
+                if not (isinstance(item, dict)
+                        and str(item.get("id") or "") in cleared["conversations"])]
+        raw_runs = bundle.get("runs")
+        if isinstance(raw_runs, list):
+            result["runs"] = [
+                item for item in raw_runs
+                if not (isinstance(item, dict)
+                        and str(item.get("runId") or "") in cleared["runs"])]
         # The frozen M3-04 frontend ties the plan card's lifecycle to the live
         # plan, so applying/discarding an *edit* draft rewrites the original
         # plan record's status/draftId/appliedRevision. Restore the original
         # plan's own lifecycle from the host's in-memory record while keeping the
         # client's re-evaluated mapping (which describes the current graph). The
         # edit records carry the edit lifecycle; the plan body stays immutable.
+        plan_entry = entry_for_session(session_id)
         with plans_lock:
             memory_plans = {
                 plan_id: record for plan_id, record in project_plans.items()
-                if record.get("sessionId") == session_id}
+                if record.get("sessionId") == session_id
+                and record_visible(record, plan_entry)}
         raw_plans = bundle.get("plans")
+        if isinstance(raw_plans, list):
+            raw_plans = [item for item in raw_plans
+                         if not (isinstance(item, dict)
+                                 and str(item.get("planId") or "") in cleared["plans"])]
         if isinstance(raw_plans, list) and memory_plans:
             normalized_plans = []
             for item in raw_plans:
@@ -1268,12 +1550,19 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             result["plans"] = normalized_plans
         raw_drafts = bundle.get("drafts")
         drafts = list(raw_drafts) if isinstance(raw_drafts, list) else []
+        # Drop drafts that belonged to the cleared history, or whose edit record
+        # was cleared (the edit draft is part of that history).
+        drafts = [draft for draft in drafts
+                  if not (isinstance(draft, dict)
+                          and (str(draft.get("draftId") or "") in cleared["drafts"]
+                               or str(draft.get("editId") or "") in cleared["edits"]))]
         known = {draft.get("draftId") for draft in drafts if isinstance(draft, dict)}
         with drafts_lock:
             memory_drafts = {
                 draft_id: record for draft_id, record in project_drafts.items()
                 if record.get("sessionId") == session_id
-                and record.get("mode") == "edit"}
+                and record.get("mode") == "edit"
+                and not record.get("historyCleared")}
         for edit in records:
             draft_id = edit.get("draftId")
             if not isinstance(draft_id, str) or not draft_id:
@@ -1312,7 +1601,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "editId": edit["editId"],
             })
             known.add(draft_id)
-        if isinstance(raw_drafts, list) and drafts:
+        if isinstance(raw_drafts, list):
             result["drafts"] = drafts
         return result
 
@@ -1350,6 +1639,144 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "crash": "EXECUTION_CRASHED",
             "result_mismatch": "EXECUTION_RESULT_MISMATCH",
         }.get(stop, "DRAFT_FAILED")
+
+    def _edit_display(edit_plan: Optional[Mapping[str, Any]],
+                      applied_plan: Optional[Mapping[str, Any]],
+                      base_graph: Mapping[str, Any],
+                      catalog: Sequence[Mapping[str, Any]],
+                      scope: Optional[Mapping[str, Any]]) -> dict:
+        """Factual display data for an edit draft (targets with units, layers).
+
+        The Studio must show "0.35 s → 0.60 s" without guessing units from
+        parameter names: units and module ids come from the real catalog and
+        values from the real graph. Nothing here is invented.
+        """
+
+        index: Dict[str, Mapping[str, Any]] = {}
+        for entry in catalog or []:
+            if isinstance(entry, Mapping):
+                index[f"{entry.get('id')}@{entry.get('version')}"] = entry
+        nodes = {str(node.get("id")): node for node in base_graph.get("nodes") or []
+                 if isinstance(node, Mapping)}
+        plan = edit_plan if isinstance(edit_plan, Mapping) else {}
+        targets = plan.get("targets") if isinstance(plan.get("targets"), Mapping) else {}
+
+        def spec(node_id: str, parameter_id: str) -> Mapping[str, Any]:
+            node = nodes.get(node_id) or {}
+            module = index.get(f"{node.get('moduleId')}@{node.get('moduleVersion')}") or {}
+            for parameter in module.get("parameters") or []:
+                if isinstance(parameter, Mapping) and parameter.get("id") == parameter_id:
+                    return parameter
+            return {}
+
+        parameter_targets: List[dict] = []
+        for item in targets.get("parameters") or []:
+            if not isinstance(item, Mapping):
+                continue
+            node_id = str(item.get("nodeId"))
+            parameter_id = str(item.get("parameterId"))
+            parameter = spec(node_id, parameter_id)
+            node = nodes.get(node_id) or {}
+            parameter_targets.append({
+                "nodeId": node_id,
+                "parameterId": parameter_id,
+                "moduleId": node.get("moduleId"),
+                "moduleVersion": node.get("moduleVersion"),
+                "unit": parameter.get("unit", ""),
+                "change": item.get("change"),
+                "before": (node.get("parameters") or {}).get(parameter_id),
+                "expectedValue": item.get("expectedValue"),
+                "minimum": parameter.get("minimum"),
+                "maximum": parameter.get("maximum"),
+                "reason": item.get("reason", ""),
+            })
+        envelope_targets: List[dict] = []
+        for item in targets.get("envelopes") or []:
+            if not isinstance(item, Mapping):
+                continue
+            node_id = str(item.get("nodeId"))
+            parameter_id = str(item.get("parameterId"))
+            parameter = spec(node_id, parameter_id)
+            node = nodes.get(node_id) or {}
+            envelope_targets.append({
+                "nodeId": node_id,
+                "parameterId": parameter_id,
+                "moduleId": node.get("moduleId"),
+                "unit": parameter.get("unit", ""),
+                "before": (node.get("envelopes") or {}).get(parameter_id),
+                "expectedPoints": item.get("expectedPoints"),
+                "reason": item.get("reason", ""),
+            })
+        # Enrich the semantic diff with the same facts the table needs.
+        if isinstance(scope, Mapping):
+            diff = scope.get("diff")
+            if isinstance(diff, dict):
+                for node_entry in ((diff.get("nodes") or {}).get("changed") or []):
+                    if not isinstance(node_entry, Mapping):
+                        continue
+                    node_id = str(node_entry.get("nodeId"))
+                    node = nodes.get(node_id) or {}
+                    for change in node_entry.get("changes") or []:
+                        if not isinstance(change, dict):
+                            continue
+                        change.setdefault("moduleId", node.get("moduleId"))
+                        if change.get("field") == "parameters":
+                            parameter = spec(node_id, str(change.get("parameterId")))
+                            change.setdefault("unit", parameter.get("unit", ""))
+        layers: List[dict] = []
+        layer_names: Dict[str, str] = {}
+        if isinstance(applied_plan, Mapping):
+            for layer in applied_plan.get("layers") or []:
+                if isinstance(layer, Mapping) and isinstance(layer.get("layerId"), str):
+                    layer_names[str(layer["layerId"])] = str(layer.get("name") or "")
+        mapping = (applied_plan or {}).get("mapping") if isinstance(applied_plan, Mapping) else None
+        layer_nodes: Dict[str, List[str]] = {}
+        if isinstance(mapping, Mapping):
+            for layer in mapping.get("layers") or []:
+                if isinstance(layer, Mapping) and isinstance(layer.get("layerId"), str):
+                    layer_nodes[str(layer["layerId"])] = [
+                        str(item) for item in layer.get("nodeIds") or []]
+        for layer in targets.get("layers") or []:
+            if isinstance(layer, Mapping) and isinstance(layer.get("layerId"), str):
+                layers.append({
+                    "layerId": layer["layerId"],
+                    "name": layer_names.get(layer["layerId"], ""),
+                    "nodeIds": layer.get("nodeIds") or layer_nodes.get(layer["layerId"], []),
+                    "reason": layer.get("reason", ""),
+                })
+        return {
+            "intent": {
+                "summary": (plan.get("intent") or {}).get("summary"),
+                "editType": (plan.get("intent") or {}).get("editType"),
+                "requestText": (plan.get("intent") or {}).get("requestText"),
+            },
+            "targets": {"parameters": parameter_targets,
+                        "envelopes": envelope_targets,
+                        "layers": layers,
+                        "nodes": [{"nodeId": item.get("nodeId"),
+                                   "moduleId": (nodes.get(str(item.get("nodeId"))) or {}).get("moduleId")}
+                                  for item in targets.get("nodes") or []
+                                  if isinstance(item, Mapping)],
+                        "newNodes": [{"nodeId": item.get("nodeId"),
+                                      "moduleId": item.get("moduleId"),
+                                      "moduleVersion": item.get("moduleVersion"),
+                                      "layerId": item.get("layerId"),
+                                      "purpose": item.get("purpose", "")}
+                                     for item in targets.get("newNodes") or []
+                                     if isinstance(item, Mapping)],
+                        "removeNodes": [{"nodeId": item.get("nodeId"),
+                                         "reason": item.get("reason", "")}
+                                        for item in targets.get("removeNodes") or []
+                                        if isinstance(item, Mapping)],
+                        "newConnections": list(targets.get("newConnections") or []),
+                        "removeConnections": list(targets.get("removeConnections") or []),
+                        "output": targets.get("output")},
+            "preserve": list((plan.get("preserve") or {}).get("layers") or [])
+            + list((plan.get("preserve") or {}).get("nodes") or []),
+            "sharedImpact": list(scope.get("sharedImpact") or [])
+            if isinstance(scope, Mapping) else [],
+            "scopePassed": None if not isinstance(scope, Mapping) else bool(scope.get("passed")),
+        }
 
     def _candidate_render_probe(document: Any) -> Optional[dict]:
         """M3-05: an edit candidate must be renderable before it becomes a draft.
@@ -1451,6 +1878,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                        "route": route,
                        "latencyMs": (generated or {}).get("latencyMs"),
                        "usage": (generated or {}).get("usage"),
+                       # M3-05a: the effective generation parameters (user
+                       # settings > task defaults, clamped by server bounds).
+                       "params": (generated or {}).get("params"),
                        # Providers mark deterministic mock numbers; the plan
                        # keeps that flag so no UI can present them as a bill.
                        "synthetic": ((generated or {}).get("usage") or {})
@@ -1487,7 +1917,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "durationMs": int((time.monotonic() - prompt_started) * 1000)})
             model_started = time.monotonic()
             generated = agent.generate_once(
-                messages, profile_id=ctx.get("profile_id"),
+                messages, profile_id=ctx.get("profile_id"), stage="plan",
                 cancel_event=cancel_event,
                 provider_ref=ctx.get("provider_ref") or {})
             calls += 1
@@ -1603,28 +2033,18 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             live_differences = (soundplan.mapping_differences(mapping)
                                 if mapping is not None else [])
             stale_plan = stored_stale or bool(live_differences)
-        last_edit = None
-        # Include edit records restored from the saved history, so "刚才那层"
-        # still resolves after a close/reopen; the in-memory record wins.
-        edit_index: Dict[str, dict] = {}
-        for item in saved_edits(session):
-            if isinstance(item.get("editId"), str):
-                edit_index[item["editId"]] = item
-        for item in edit_history_records(session_id):
-            if isinstance(item.get("editId"), str):
-                edit_index[item["editId"]] = item
-        edits = sorted(edit_index.values(),
-                       key=lambda item: str(item.get("createdAt") or ""))
-        if edits:
-            last = edits[-1]
-            body = last.get("editPlan") if isinstance(last.get("editPlan"), Mapping) else {}
-            last_edit = {
-                "editId": last.get("editId"), "summary": last.get("summary"),
-                "editType": last.get("editType"), "status": last.get("status"),
-                "targets": body.get("targets"), "preserve": body.get("preserve"),
-            }
-        recent: list = []
+        # -- reference resolution (M3-05a / I-028) ---------------------------
+        # The display history stays complete (`GET /agent/edits`), but only one
+        # *applied*, same-conversation record whose targets still exist may act
+        # as the "that layer" hint. A discarded / failed / expired / pending
+        # candidate never becomes the baseline or the reference.
         conversation_id = ctx.get("conversation_id")
+        visible_edits = edit_records_for_session(session, session_id)
+        reference_edit = editplan.select_reference_edit(
+            visible_edits, graph, conversation_id=conversation_id,
+            current_revision=revision.get("graphRevision"))
+        last_edit = reference_edit
+        recent: list = []
         if isinstance(conversation_id, str) and conversation_id:
             try:
                 recent = list(agent.conversation(conversation_id).get("messages") or [])
@@ -1640,6 +2060,14 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "hasAppliedPlan": applied_plan is not None,
             "appliedPlanId": (applied_plan or {}).get("planId"),
             "planStale": stale_plan, "hasPreviousEdit": last_edit is not None,
+            "referenceEdit": None if last_edit is None else {
+                "editId": last_edit.get("editId"),
+                "state": last_edit.get("state"),
+                "appliedRevision": last_edit.get("appliedRevision"),
+                "targetNodes": last_edit.get("targetNodes"),
+                "missingTargetNodes": last_edit.get("missingTargetNodes"),
+            },
+            "editHistoryCount": len(visible_edits),
             "planDifferences": [item.get("id") for item in
                                 (soundplan.mapping_differences(mapping)
                                  if mapping is not None else [])],
@@ -1655,9 +2083,11 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "label": "请求模型制定局部编辑计划", "attempt": 1,
             "durationMs": int((time.monotonic() - prompt_started) * 1000)})
         model_started = time.monotonic()
+        # M3-05a: no hard-coded overrides — the shared stage resolver applies
+        # the user's profile settings first and the server's safety bounds.
         generated = agent.generate_once(
-            messages, profile_id=ctx.get("profile_id"), max_tokens=1_800,
-            temperature=0.1, cancel_event=cancel_event,
+            messages, profile_id=ctx.get("profile_id"), stage="edit-plan",
+            cancel_event=cancel_event,
             provider_ref=ctx.get("provider_ref") or {})
         if cancel_event is not None and cancel_event.is_set():
             raise sdk_programming.ProgrammingError("CANCELLED", "局部编辑已取消。")
@@ -1732,7 +2162,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                    "provider": generated.get("provider"),
                    "route": "edit-plan",
                    "latencyMs": generated.get("latencyMs"),
-                   "usage": usage, "synthetic": usage.get("synthetic")},
+                   "usage": usage, "synthetic": usage.get("synthetic"),
+                   "params": generated.get("params")},
             applied_plan_id=(applied_plan or {}).get("planId"))
         plan["intent"]["requestText"] = sound_planning.edit_request_text(instruction)
         # Non-blocking honesty notes: a static parameter that is currently driven
@@ -1809,6 +2240,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "appliedPlanMapping": mapping, "planStale": stale_plan,
             "notes": notes,
             "source": "model", "calls": 1, "usage": usage_total,
+            "params": generated.get("params"),
             "requestId": request_id, "createdAt": created_at,
             "latencyMs": elapsed, "validationMs": 0,
             "preview": preview,
@@ -1823,6 +2255,10 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         """
         session = entry["session"]
         session_id = session.session_id
+        # M3-05a (I-027): the generation this task belongs to. A history clear
+        # during the task invalidates its records: they must not be stored.
+        history_key = project_key_for(entry)
+        task_generation = current_generation(history_key)
         instruction = body["instruction"].strip()
         profile_id = body.get("profileId")
         mode = body.get("mode")
@@ -1966,7 +2402,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "durationMs": int((time.monotonic() - prompt_started) * 1000)})
             model_started = time.monotonic()
             generated = agent.generate_once(
-                messages, profile_id=profile_id,
+                messages, profile_id=profile_id, stage="generate",
                 cancel_event=cancel_event,
                 provider_ref=body.get("_providerRef") or {})
             model_calls += 1
@@ -2438,6 +2874,13 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                            else "mapping_incomplete"),
             "differences": plan_differences,
         }
+        planning_params = None
+        if isinstance(plan, Mapping):
+            planning_params = ((plan.get("model") or {}).get("params")
+                               if isinstance(plan.get("model"), Mapping) else None)
+        if planning_params is None and edit_stage is not None:
+            planning_params = (edit_stage.get("params")
+                               or (edit_stage.get("editPlan") or {}).get("params"))
         if is_edit:
             repair_summary["mode"] = "edit"
             repair_summary["scope"] = {
@@ -2457,9 +2900,10 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     "validationMs": plan_validation_ms,
                     "usage": planning_usage,
                     "budget": 1,
+                    "params": planning_params,
                 }
             else:  # pragma: no cover - edit_stage is always set in edit mode
-                planning_summary = {}
+                planning_summary = {"params": planning_params}
         else:
             planning_summary = {
                 "calls": planning_calls, "source": plan_source,
@@ -2468,6 +2912,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "validationMs": plan_validation_ms,
                 "usage": planning_usage,
                 "budget": 1,
+                "params": planning_params,
             }
         execution_summary.update({
             "baseGraphRevision": base_revision["graphRevision"],
@@ -2478,7 +2923,10 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "modelCalls": model_calls + planning_calls,
             "planning": planning_summary,
             "generation": {"calls": model_calls, "budget": 2,
-                           "repairCalls": max(0, len(attempts) - 1)},
+                           "repairCalls": max(0, len(attempts) - 1),
+                           # M3-05a: parameters the provider really received
+                           # for the last generation attempt.
+                           "params": generated.get("params")},
             "defaultsApplied": defaults_applied,
             "usage": usage_totals,
             "startedAt": started_iso,
@@ -2510,16 +2958,24 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "mapping": mapping,
             "diagnostics": [],
             "mode": mode,
+            # M3-05a: internal history generation; never returned by the API but
+            # used by clear/merge so a cleared draft cannot re-add history.
+            "historyKey": project_key_for(entry),
+            "historyGeneration": task_generation,
         }
         if is_edit:
+            display = _edit_display(edit_plan, applied_plan, graph, catalog,
+                                    edit_scope)
             scope_payload = {key: (edit_scope or {}).get(key) for key in
                              ("passed", "violations", "preserve", "sharedImpact",
                               "summary", "affectedLayerIds", "affectedGraphLayers")}
+            scope_payload["display"] = display
             record.update({
                 "editId": edit_id,
                 "editPlan": edit_plan,
                 "editDiff": (edit_scope or {}).get("diff"),
                 "editScope": scope_payload,
+                "editDisplay": display,
                 "planId": (applied_plan or {}).get("planId"),
                 "editNotes": (edit_stage or {}).get("notes") or [],
             })
@@ -2561,12 +3017,13 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "usage": planning_usage,
                 "latencyMs": edit_stage["editPlan"].get("model", {}).get("latencyMs"),
             }
-            remember_edit(edit_record)
+            remember_edit(edit_record, expected_generation=task_generation)
         else:
             remember_plan({"plan": plan, "sessionId": session_id,
                            "conversationId": body.get("conversationId"),
                            "createdAt": plan_created_at,
-                           "updatedAt": _iso_now()})
+                           "updatedAt": _iso_now()},
+                          expected_generation=task_generation)
         conversation = None
         try:
             conversation_id = body.get("conversationId")
@@ -2604,6 +3061,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                            ("passed", "violations", "preserve", "sharedImpact",
                             "summary", "affectedLayerIds", "affectedGraphLayers")}
                           if is_edit else None),
+            "editDisplay": record.get("editDisplay"),
             "editDiff": (edit_scope or {}).get("diff") if is_edit else None,
             "planning": execution_summary["planning"],
             "durationMs": int((time.monotonic() - started) * 1000),
@@ -2683,7 +3141,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return programming_failure(error)
         started = time.monotonic()
         try:
-            generated = agent.generate_once(messages)
+            generated = agent.generate_once(messages, stage="router")
         except Exception as error:  # noqa: BLE001 - AgentError carries the public code
             failure = getattr(error, "to_dict", None)
             if callable(failure):
@@ -2737,10 +3195,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return []
         if (snapshot.get("status") or {}).get("state") != "ok":
             return []
+        entry = entry_for_session(getattr(session, "session_id", None))
+        cleared = cleared_ids(project_key_for(entry))
         result = []
         for record in (snapshot.get("bundle") or {}).get("plans") or []:
-            if isinstance(record, Mapping) and isinstance(record.get("plan"), Mapping):
-                result.append(dict(record["plan"]))
+            if not isinstance(record, Mapping) or not isinstance(record.get("plan"), Mapping):
+                continue
+            if str(record.get("planId") or "") in cleared["plans"]:
+                continue
+            result.append(dict(record["plan"]))
         return result
 
     @app.get("/api/anae/v1/projects/{session_id}/agent/plans")
@@ -2781,28 +3244,23 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         entry = session_for(session_id)
         if entry is None:
             return _not_found(f"session {session_id} is not open.")
-        merged: Dict[str, dict] = {}
-        for record in saved_edits(entry["session"]) + edit_history_records(session_id):
-            edit_id = record.get("editId")
-            if isinstance(edit_id, str) and edit_id:
-                merged[edit_id] = record
-        edits = sorted(merged.values(),
-                       key=lambda item: str(item.get("createdAt") or ""))
-        return value_response({"edits": edits})
+        edits = edit_records_for_session(entry["session"], session_id)
+        return value_response({
+            "edits": edits,
+            "historyGeneration": current_generation(project_key_for(entry)),
+        })
 
     @app.get("/api/anae/v1/projects/{session_id}/agent/edits/{edit_id}")
     def get_agent_edit(session_id: str, edit_id: str) -> JSONResponse:
         entry = session_for(session_id)
         if entry is None:
             return _not_found(f"session {session_id} is not open.")
-        with edits_lock:
-            record = project_edits.get(edit_id)
-        if record is None or record.get("sessionId") != session_id:
-            for saved in saved_edits(entry["session"]):
-                if saved.get("editId") == edit_id:
-                    record = {**saved, "sessionId": session_id}
-                    break
-        if record is None or record.get("sessionId") != session_id:
+        record = None
+        for candidate in edit_records_for_session(entry["session"], session_id):
+            if candidate.get("editId") == edit_id:
+                record = candidate
+                break
+        if record is None:
             return _not_found(f"edit {edit_id} is not available in this project.")
         return value_response({"edit": record})
 
@@ -2915,6 +3373,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         if entry is None:
             return _not_found(f"session {session_id} is not open.")
         session = entry["session"]
+        sync_generation = current_generation(project_key_for(entry))
         instruction = body.get("instruction")
         if not isinstance(instruction, str) or instruction.strip() == "":
             return _bad_request("agent draft needs a non-empty instruction.")
@@ -3023,7 +3482,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             sync_plan = sync_plan_stage["plan"]
         started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         try:
-            generated = agent.generate_once(messages, profile_id=profile_id)
+            generated = agent.generate_once(messages, profile_id=profile_id,
+                                             stage="generate")
         except Exception as error:  # noqa: BLE001 - AgentError carries the public code
             failure = getattr(error, "to_dict", None)
             if callable(failure):
@@ -3112,7 +3572,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         remember_plan({"plan": sync_plan, "sessionId": session_id,
                        "conversationId": record.get("conversationId"),
                        "createdAt": sync_plan_stage["createdAt"],
-                       "updatedAt": _iso_now()})
+                       "updatedAt": _iso_now()},
+                      expected_generation=sync_generation)
         conversation = None
         try:
             if isinstance(conversation_id, str) and conversation_id:
@@ -3164,6 +3625,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "mapping": sync_mapping,
             "planning": {"calls": sync_plan_stage["calls"],
                          "source": sync_plan_stage["source"],
+                         "params": (sync_plan.get("model") or {}).get("params"),
                          "usage": sync_plan_stage["usage"],
                          "latencyMs": sync_plan_stage["latencyMs"]},
             "model": generated.get("model"),
@@ -3185,7 +3647,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         if record is None or record.get("sessionId") != session_id:
             return _not_found(f"draft {draft_id} is not open in this project.")
         if record.get("status") == "expired":
-            update_plan_status((record.get("plan") or {}).get("planId"), "expired")
+            if record.get("mode") != "edit":
+                update_plan_status((record.get("plan") or {}).get("planId"), "expired")
             update_edit_status(record.get("editId"), "expired")
             return result_response({"ok": False, "error": {
                 "code": "REVISION_CONFLICT",
@@ -3204,7 +3667,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     or definition_changed:
                 with drafts_lock:
                     record["status"] = "expired"
-                update_plan_status((record.get("plan") or {}).get("planId"), "expired")
+                if record.get("mode") != "edit":
+                    update_plan_status((record.get("plan") or {}).get("planId"), "expired")
                 update_edit_status(record.get("editId"), "expired")
                 return result_response({"ok": False, "error": {
                     "code": "REVISION_CONFLICT",
@@ -3365,7 +3829,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             if expired:
                 with drafts_lock:
                     record["status"] = "expired"
-                update_plan_status((record.get("plan") or {}).get("planId"), "expired")
+                if record.get("mode") != "edit":
+                    update_plan_status((record.get("plan") or {}).get("planId"), "expired")
                 update_edit_status(record.get("editId"), "expired")
                 return result_response({"ok": False, "error": {
                     "code": "REVISION_CONFLICT",
@@ -3429,7 +3894,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 return _not_found(f"draft {draft_id} is not open in this project.")
             if record.get("status") == "created":
                 record["status"] = "discarded"
-        update_plan_status((record.get("plan") or {}).get("planId"), "discarded")
+        if record.get("mode") != "edit":
+            update_plan_status((record.get("plan") or {}).get("planId"), "discarded")
         edit_record = update_edit_status(record.get("editId"), "discarded")
         return value_response({
             "draftId": draft_id, "status": record["status"],

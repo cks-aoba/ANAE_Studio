@@ -241,12 +241,15 @@ DPAPI-protected profile file.
 | `POST /projects/{sid}/agent/draft/tasks` | 请求新增可选 `mode`；响应新增 `mode`；失败码 `EDIT_*` |
 | `GET .../agent/draft/tasks/{taskId}/events` | 新增 `edit.*` 事件（见执行事件契约 §7） |
 | `POST .../agent/draft`（同步） | 请求新增可选 `mode`；`mode="edit"` 时走同一编辑管线，响应带 `mode`/`editId`/`editPlan`/`editScope`/`editDiff` |
-| `GET /projects/{sid}/agent/edits` | 新增：编辑记录列表（内存 + 已保存历史） |
+| `GET /projects/{sid}/agent/edits` | 编辑记录列表（内存 + 已保存历史，按当前历史代际与清空墓碑过滤）；M3-05a 加性字段 `historyGeneration` |
 | `GET /projects/{sid}/agent/edits/{editId}` | 新增：单条编辑记录 |
 | `POST .../agent/drafts/{draftId}/apply` | 响应新增 `mode`、`editId`、`edit`；编辑草稿不改变原 SoundPlan 正文/`appliedRevision`；过期 409、重复 422 |
 | `DELETE .../agent/drafts/{draftId}` | 响应新增 `mode`、`editId`、`edit`；编辑记录变 `discarded` |
 | `POST .../agent/drafts/{draftId}/preview` | 请求新增可选 `side: "base"\|"candidate"`（默认 `candidate`）；响应头新增 `X-ANAE-Preview-Side`、`X-ANAE-Preview-Sample-Rate`、`X-ANAE-Preview-Channels`、`X-ANAE-Preview-Duration-Seconds`；过期 409、已非待定 422 |
-| `PUT /projects/{sid}/project-history` | 请求结构不变；`bundle.edits` 为可选数组；服务端合并本项目编辑记录、给对应草稿标 `mode/editId`，并保护原计划生命周期字段（`status`/`draftId`/`appliedRevision`）不被编辑草稿覆盖；响应新增 `edits` 计数 |
+| `PUT /projects/{sid}/project-history` | 请求结构不变；`bundle.edits` 为可选数组；服务端合并本项目编辑记录、给对应草稿标 `mode/editId`，并保护原计划生命周期字段（`status`/`draftId`/`appliedRevision`）不被编辑草稿覆盖；响应新增 `edits` 计数；M3-05a 起清空墓碑会丢弃客户端旧 bundle 中已清除的 edits/plans/drafts/conversations/runs，旧窗口保存不能复活 |
+| `DELETE /projects/{sid}/project-history` | 响应新增 `historyGeneration`、`clearedEditIds`；清空递增历史代际并丢弃该工程身份全部窗口的内存计划/编辑（未保存工程清空同样失效内存，`removed:false`）；历史文件仍只删除本项目文件 |
+
+模型生成参数（M3-05a）：路由/计划/编辑计划/生成统一按「服务端安全上限 > 用户 profile 设置（越界钳制并在 `model.params.clamped` 上报）> 任务默认值」解析；实际值写入计划 `model.params` 与草稿 `execution.planning.params`/`execution.generation.params`。编辑草稿响应新增 `editDisplay`（真实单位与当前值、声层、保留/共享影响）与 `modelParams`；`edit.started` 事件新增 `referenceEdit`/`editHistoryCount`。
 
 错误与状态：`REVISION_CONFLICT` 409；`DRAFT_NOT_PENDING` 422；`EDIT_CLARIFICATION`、
 `EDIT_LOCKED`、`EDIT_SCOPE_VIOLATION`、`EDIT_CANDIDATE_UNRENDERABLE`、

@@ -11,6 +11,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import LiquidGlassTabs, { type LiquidGlassTabOption } from "../fx/glass/LiquidGlassTabs.vue";
 import LiquidActionButton from "../fx/glass/LiquidActionButton.vue";
 import type { MessageKey } from "../i18n/index.ts";
+import type { DraftStageId } from "../studio/agent/draft-timeline.ts";
 import { agentErrorKey } from "../studio/agent/error-keys.ts";
 import {
   elapsedSeconds,
@@ -165,10 +166,20 @@ function discardDraft(): void {
 function previewDraft(): void {
   void props.agent.previewSoundDraft();
 }
+function previewDraftSide(side: "base" | "candidate"): void {
+  props.agent.selectPreviewSide(side);
+}
 function clearDraftPreview(): void {
   props.agent.clearDraftPreview();
 }
-const draftStageLabels = {
+async function answerClarification(label: string): Promise<void> {
+  await props.agent.answerClarification(label);
+}
+const clarification = computed(() => props.agent.editClarification.value);
+const editHistory = computed(() => props.agent.editHistory.value);
+const editHistoryLoading = computed(() => props.agent.editHistoryLoading.value);
+const editHistoryOpen = ref(false);
+const draftStageLabels: Readonly<Record<DraftStageId, MessageKey>> = {
   context: "agent.draftStageContext",
   plan: "agent.draftStagePlan",
   model: "agent.draftStageModel",
@@ -177,7 +188,28 @@ const draftStageLabels = {
   execution: "agent.draftStageExecution",
   mapping: "agent.draftStageMapping",
   building: "agent.draftStageBuilding",
-} as const;
+  editRead: "agent.editStageRead",
+  editLocate: "agent.editStageLocate",
+  editDependencies: "agent.editStageDependencies",
+  editRender: "agent.editStageRender",
+  editDiff: "agent.editStageDiff",
+  editConstraints: "agent.editStageConstraints",
+};
+function editHistoryStatusLabel(status: string): string {
+  if (status === "applied") return props.t("agent.editHistoryApplied");
+  if (status === "discarded") return props.t("agent.editHistoryDiscarded");
+  if (status === "expired") return props.t("agent.editHistoryExpired");
+  if (status === "rejected") return props.t("agent.editHistoryRejected");
+  if (status === "cancelled") return props.t("agent.editHistoryCancelled");
+  return props.t("agent.editHistoryValidated");
+}
+function editHistoryStatusClass(status: string): string {
+  return status === "applied" ? "applied" : status === "discarded" || status === "expired"
+    ? "inactive" : "pending";
+}
+function editHistoryTitle(record: { editType: string | null; summary: string | null; instruction: string | null }): string {
+  return record.summary || record.instruction || record.editType || "";
+}
 const draftStages = computed(() => props.agent.draftStages.value);
 const draftStageDetail = computed(() => props.agent.draftStages.value
   .reduce((total, stage) => total + (stage.status === "failed" ? 1 : 0), 0));
@@ -404,6 +436,21 @@ function retryHistoryAction(): void {
           />
         </div>
 
+        <div v-if="clarification" class="clarification-card" role="status" data-edit-clarification>
+          <strong>{{ t("agent.editClarificationTitle") }}</strong>
+          <p data-clarification-question>{{ clarification.question }}</p>
+          <div v-if="clarification.candidates.length > 0" class="clarification-candidates">
+            <button v-for="candidate in clarification.candidates"
+                    :key="`${candidate.kind}-${candidate.id}`" type="button"
+                    class="mini-btn" :disabled="agent.working.value || agent.drafting.value"
+                    :data-candidate="`${candidate.kind}:${candidate.id}`"
+                    @click="answerClarification(candidate.label || candidate.id)">
+              {{ candidate.label || candidate.id }}
+            </button>
+          </div>
+          <p class="clarification-hint">{{ t("agent.editClarificationHint") }}</p>
+        </div>
+
         <div v-if="agent.soundDraft.value" class="draft-wrap">
           <AgentDraftCard
             :draft="agent.soundDraft.value"
@@ -414,12 +461,43 @@ function retryHistoryAction(): void {
             :preview-error="agent.draftPreviewError.value"
             :busy="agent.drafting.value"
             :t="t"
+            :edit-plan="agent.liveEditPlan.value"
+            :edit-scope="agent.liveEditScope.value"
+            :edit-diff="agent.liveEditDiff.value"
+            :edit-notes="agent.liveEditNotes.value"
+            :edit-display="agent.liveEditDisplay.value"
+            :preview-side="agent.previewSide.value"
+            :preview-rendering-side="agent.previewRenderingSide.value"
             @apply="applyDraft"
             @discard="discardDraft"
             @preview="previewDraft"
+            @preview-side="previewDraftSide"
             @clear-preview="clearDraftPreview"
           />
         </div>
+
+        <details v-if="editHistory.length > 0" class="edit-history" data-edit-history
+                 :open="editHistoryOpen" @toggle="editHistoryOpen = !editHistoryOpen">
+          <summary>
+            {{ t("agent.editHistoryTitle", { count: editHistory.length }) }}
+            <small v-if="editHistoryLoading">{{ t("agent.editHistoryLoading") }}</small>
+          </summary>
+          <ol class="edit-history-list">
+            <li v-for="record in editHistory.slice().reverse()" :key="record.editId"
+                :data-edit-id="record.editId"
+                :data-edit-status="record.status"
+                :class="editHistoryStatusClass(record.status)">
+              <div class="edit-history-head">
+                <span class="edit-history-status">{{ editHistoryStatusLabel(record.status) }}</span>
+                <span class="edit-history-title">{{ editHistoryTitle(record) }}</span>
+                <small v-if="record.appliedRevision !== null" class="edit-history-rev">
+                  r{{ record.appliedRevision }}
+                </small>
+              </div>
+              <div v-if="record.instruction" class="edit-history-instruction">{{ record.instruction }}</div>
+            </li>
+          </ol>
+        </details>
 
         <div v-if="working" class="chat-turn active-turn">
           <div class="user-row">
@@ -973,4 +1051,46 @@ function retryHistoryAction(): void {
 .draft-diagnostics li { font-size: 10px; line-height: 1.45; padding: 5px 6px; border-radius: var(--anae-radius-sm); background: rgba(255, 69, 58, 0.06); }
 .diag-target { color: var(--anae-text-primary); font-weight: 600; overflow-wrap: anywhere; }
 .diag-suggestion { color: var(--anae-text-muted); }
+
+/* M3-05a: local edit card, A/B audition, clarification and edit history */
+.edit-detail { display: grid; gap: 8px; }
+.edit-scope-verdict { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
+.edit-verdict { font-weight: 600; }
+.edit-scope-verdict[data-scope-passed="true"] .edit-verdict { color: var(--anae-accent, #5ad1c8); }
+.edit-scope-verdict[data-scope-passed="false"] .edit-verdict { color: #f08a8a; }
+.edit-affected { opacity: 0.8; }
+.edit-intent-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 2px 0 0; font-size: 12px; }
+.edit-type-badge { padding: 1px 6px; border-radius: 999px; border: 1px solid var(--anae-glass-pill-border);
+  background: var(--anae-glass-pill-active); font-size: 11px; }
+.edit-request { opacity: 0.75; }
+.edit-section { border-top: 1px dashed var(--anae-glass-pill-border); padding-top: 6px; font-size: 12px; }
+.edit-section > summary { cursor: pointer; font-weight: 600; }
+.edit-table { width: 100%; border-collapse: collapse; margin-top: 4px; font-size: 12px; }
+.edit-table th, .edit-table td { text-align: left; padding: 3px 4px; border-bottom: 1px solid var(--anae-glass-pill-border); vertical-align: top; }
+.edit-table th { opacity: 0.7; font-weight: 500; }
+.edit-module { display: block; opacity: 0.65; font-size: 11px; }
+.edit-envelopes, .edit-structure-list, .edit-preserve-list, .edit-impact-list,
+.edit-violations, .edit-notes { margin: 4px 0 0; padding-left: 16px; display: grid; gap: 2px; }
+.edit-preserve-list li[data-preserve-ok="false"] { color: #f08a8a; }
+.edit-notes { color: #e6c07a; }
+.edit-no-impact { margin: 4px 0 0; opacity: 0.75; }
+.ab-audition { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ab-audition .mini-btn.active { border-color: var(--anae-accent, #5ad1c8); box-shadow: 0 0 0 1px var(--anae-accent, #5ad1c8); }
+.ab-current { font-size: 11px; opacity: 0.8; }
+.clarification-card { display: grid; gap: 6px; padding: 10px; margin-bottom: 8px; border-radius: var(--anae-radius-md);
+  border: 1px solid #e6c07a; background: var(--anae-glass-pill-active); font-size: 13px; }
+.clarification-candidates { display: flex; flex-wrap: wrap; gap: 6px; }
+.clarification-hint { margin: 0; font-size: 11px; opacity: 0.75; }
+.edit-history { margin-top: 8px; font-size: 12px; }
+.edit-history > summary { cursor: pointer; font-weight: 600; }
+.edit-history-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.edit-history-list li { padding: 6px 8px; border-radius: var(--anae-radius-sm, 6px);
+  border: 1px solid var(--anae-glass-pill-border); background: var(--anae-glass-pill-active); }
+.edit-history-head { display: flex; gap: 6px; align-items: center; }
+.edit-history-status { font-size: 11px; padding: 0 5px; border-radius: 999px; border: 1px solid var(--anae-glass-pill-border); }
+.edit-history-list li.applied .edit-history-status { color: var(--anae-accent, #5ad1c8); }
+.edit-history-list li.inactive { opacity: 0.65; }
+.edit-history-title { flex: 1; }
+.edit-history-instruction { margin-top: 2px; opacity: 0.75; }
+.edit-history-rev { opacity: 0.7; }
 </style>

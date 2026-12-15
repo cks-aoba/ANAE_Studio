@@ -45,7 +45,7 @@ SoundGraph 仍然是可执行声音程序的公共表示，SoundPlan 只是绑�
 | `draftId` | string \| null | 由该计划生成的草稿 |
 | `appliedRevision` / `appliedAt` | int \| null / ISO \| null | 应用后的工程修订与时间 |
 | `status` | `validated` \| `applied` \| `discarded` \| `expired` | 计划生命周期 |
-| `model` | `{model, provider, route, latencyMs, usage, synthetic}` | 真实调用信息，`null` 表示未报告 |
+| `model` | `{model, provider, route, latencyMs, usage, synthetic, params?}` | 真实调用信息，`null` 表示未报告；`params`（M3-05a 加性可选）记录本次调用实际使用的生成参数：`{stage, maxTokens, temperature, topP, maxTokensSource, temperatureSource, topPSource, clamped}`，来源优先级为「服务端安全上限 > 用户 profile 设置（越界钳制并记入 `clamped`）> 任务默认值」 |
 
 `model.usage` 用 camelCase 计数（`inputTokens`/`outputTokens`/`totalTokens`/`reasoningTokens`），
 `null` 表示该 provider 没有报告。M3-04 曾把 Provider 适配器的原始形状

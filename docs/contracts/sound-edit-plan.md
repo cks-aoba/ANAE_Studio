@@ -93,7 +93,7 @@ SoundEditPlan 描述**一轮局部修改**：用户想改什么、允许改哪�
 - `assumptions`：`[{field, value, reason?}]`，模型自行补全的假设，与 `constraints` 分开；
 - 宿主字段（只能宿主写）：`editId`（`edit-<16 hex>`）、`editRevision`、`createdAt`、`status`、
   `project`、`conversationId`、`requestId`、`taskId`、`runId`、`baseGraphRevision`、
-  `baseDefinitionRevision`、`draftId`、`appliedRevision`、`appliedAt`、`appliedPlanId`、`model`、
+  `baseDefinitionRevision`、`draftId`、`appliedRevision`、`appliedAt`、`appliedPlanId`、`model`（M3-05a 起含加性 `params`：`{stage, maxTokens, temperature, topP, maxTokensSource, temperatureSource, clamped}`，优先级同 SoundPlan 的 `model.params`）、
   `diagnostics`、`scopeCheck`、`planMapping`。模型写了也会被丢弃。
 
 ## 4. 宿主校验（`validate_edit_plan`）
@@ -152,8 +152,10 @@ affectedNodeIds, affectedLayerIds, affectedGraphLayers}`。`scope_diagnostics` �
 | 生成前阻断 | 预检发现保留冲突或未声明共享影响 → 不发 `edit.plan.created`，不发 `sound-edit-program` 调用 |
 | 构建后核对 | 失败 → 用同一修复预算（1 次）重试；预算耗尽 → `EDIT_SCOPE_VIOLATION`，不生成草稿 |
 | 草稿 | `draft.mode="edit"`、`editId`、`editPlan`、`editDiff`、`editScope`、`editNotes` |
-| 应用 | 一次工程事务；`edit.status="applied"`、`appliedRevision`/`appliedAt`；原 SoundPlan 正文与 `appliedRevision` 不变，映射更新为当前图 |
+| 应用 | 一次工程事务；`edit.status="applied"`、`appliedRevision`/`appliedAt`；原 SoundPlan 正文与 `appliedRevision` 不变，映射更新为当前图；编辑草稿的过期/丢弃/冲突不推进原 SoundPlan 生命周期（I-024，M3-05a） |
 | 丢弃/过期 | `edit.status="discarded"` / `"expired"`；旧修订试听/应用返回 409 |
+| 指代解析 | M3-05a：展示历史（`GET /agent/edits`）完整保留；模型只收到 `select_reference_edit` 选出的**一条**参考：`status=applied`、同 `conversationId`、`appliedRevision ≤ 当前图`、目标节点仍存在，且记录后的 after 值与实时图一致为 `state=applied`、被撤销/手改为 `state=modified`；丢弃/失败/过期/新对话/他工程/目标已删均不进入模型提示 |
+| 展示字段 | `model.params`（加性）记录本次编辑规划调用实际参数；草稿响应含 `editDisplay`（宿主从真实目录/图计算：目标单位与前后值、声层、保留、共享影响），见 `agent-sdk-programming.md`/`anae-http-api.md` |
 
 ## 7. 版本与兼容
 

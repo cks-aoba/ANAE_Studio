@@ -19,8 +19,10 @@
 
 import type { SoundPlan, SoundPlanMapping, SoundPlanStatus } from "./sound-plan.ts";
 import type {
+  ModelTaskParams,
   ProjectHistoryEditRecord,
   SoundEditDiff,
+  SoundEditDisplay,
   SoundEditModel,
   SoundEditNote,
   SoundEditPlan,
@@ -982,6 +984,8 @@ export interface AgentSoundDraft {
   readonly mapping?: SoundPlanMapping | null;
   /** M3-05: create vs local edit; older drafts are `create`. */
   readonly mode?: "create" | "edit";
+  /** M3-05: the host edit-record id of an edit draft (null for creation). */
+  readonly editId?: string | null;
   /** M3-05: the local-edit plan this draft implements (edit drafts only). */
   readonly editPlan?: SoundEditPlan | null;
   /** M3-05: host-verified semantic difference between base and candidate. */
@@ -992,6 +996,10 @@ export interface AgentSoundDraft {
   readonly editNotes?: readonly SoundEditNote[];
   /** M3-05: referenced applied SoundPlan id (edit drafts). */
   readonly planId?: string | null;
+  /** M3-05a: UI-ready edit facts (units, current values, resolved layers). */
+  readonly editDisplay?: SoundEditDisplay | null;
+  /** M3-05a: effective model parameters that produced this draft. */
+  readonly modelParams?: ModelTaskParams | null;
 }
 
 /** One model/validation/execution attempt inside a draft task (M3-03). */

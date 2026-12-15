@@ -4,7 +4,7 @@
 
 ## I-001 · P2 · 深度思考开关测试读到上一轮请求
 
-状态：待认领。2026-12-14 复跑仍可见：agent 场景 26/27，`agent.thinking-toggle` 读到上一条消息的请求（`enable_thinking:false`、`lastInput:null`），单独复跑时 `agent.stream-reply` 曾时序失败一次、复跑通过。运行 scripts/browser-verify.mjs 的 agent 场景，发送第二条消息时已有聊天气泡，按总数至少一条等待会提前结束。按本轮文本和流式请求匹配，分别验证开启和关闭。错误注入阶段的 422 单独核对。若真实开关失效，按用户影响升级。
+状态：**2026-12-14 M3-05a 已修脚本读取方式，12 月 15 日独立复验通过并关闭**。原现象：agent 场景 26/27，`agent.thinking-toggle` 读到上一条消息的请求（`enable_thinking:false`、`lastInput:null`），`agent.stream-reply` 曾时序失败。修复：开关检查等待**本轮**携带该文本的流式聊天请求再断言 `enable_thinking`；`stream-reply` 不再等待快速流式下可能已结束的光效（光效由 `agent.aura-lifecycle` 慢速流单独覆盖）；错误注入阶段统一入口失败产生的 422 与完成后清理草稿的 404 登记为 expected 错误，仍写入报告。最终脚本 agent 26/26、0 非预期控制台/网络错误。证据：`work/m3-05a/final2-agent/`。真实模型下开关行为未验证（I-002），若真实开关失效按用户影响升级。
 
 ## I-002 · P2 · 真实模型创作回归
 
@@ -238,10 +238,19 @@ Connect exactly one audio source to …audioIn` 失败（M3-05 第四轮设计�
 
 ## I-024 · P3 · 旧 M3-04 Studio 计划卡把编辑生命周期写回原计划
 
-状态：服务端已保护（`merge_history_edits` 在保存时还原原计划的 `status`/`draftId`/
-`appliedRevision`，只保留当前映射），旧 UI 未改。旧前端在应用/丢弃/过期编辑草稿时按 `livePlan`
-更新 `historyPlans`，会把原计划的 `appliedRevision`/状态/`draftId` 改成该轮编辑的值。新前端应
-直接使用 `edits[]` 与响应 `edit` 字段，不再让计划卡承担编辑生命周期（见交接材料 §5.9）。
+状态：**2026-12-14 已修复（M3-05a），12 月 15 日独立复验通过。**
+
+根因与修复：
+- 服务端：`merge_history_edits` 在保存时还原原计划生命周期字段；编辑草稿的 `apply`/`preview`/
+  `discard` 不再对原计划调用 `update_plan_status`；编辑记录自身携带 `appliedRevision`/
+  `appliedAt`/`editPlan.status/planMapping`，原计划正文不变、映射按当前图重算。
+- 新前端：`useAgentChat` 用 `upsertHistoryEdit`/`editRecordFromDraft` 维护展示历史；编辑草稿的
+  `draft.created`、应用、丢弃、409 过期分支都不再调用 `upsertHistoryPlan`；原计划卡只读展示。
+- 旧前端已由新版 Studio 取代，不再修改；其历史问题随旧 UI 退出。
+
+证据：`tests/iterative-edit/test_edit_pipeline.py` 原计划 `appliedRevision`/层参数不变断言；
+`tests/iterative-edit/test_edit_isolation.py` 清空/重开/另存为；浏览器 `m3-05a.canvas-and-history-sync`、
+`m3-05a.reopen-history-and-export`、`m3-05a.clear-history-ui`（清空后不复活计划）。
 
 ## I-025 · P3 · 浏览器验证报告的截图清单指向旧证据目录
 
@@ -260,8 +269,94 @@ Connect exactly one audio source to …audioIn` 失败（M3-05 第四轮设计�
 
 ## I-027 · P1 · 清空后编辑历史回写并进入模型请求
 
-2026-12-14 待 M3-05a。创建并应用编辑，保存，PUT 不带 edits，DELETE project-history 成功。GET 历史为零，但 GET agent/edits 仍有旧 ID。再 PUT 不带 edits，旧 ID 回写。另一组在清空后发起编辑，模拟 Provider 收到已清除 ID。检查 app.py clear_project_history、project_edits、merge_history_edits 和编辑上下文。覆盖同文件多会话和迟到任务，保留其他工程及清空后新记录。证据 work/tl-05/clear.log、model.log。
+状态：**2026-12-14 已修复（M3-05a），12 月 15 日独立复验通过。**
+
+根因：清空只删历史文件；`project_edits`/`project_plans` 内存记录与 `merge_history_edits` 的客户端
+bundle 并集在清空后仍可回写；`GET /agent/edits` 与 `_edit_stage` 直接读取未过滤记录；清空前启动的
+任务完成时仍会登记记录。
+
+修复（`services/anae-api/app.py`）：
+- 每个工程身份维护 `history_generations`；内存计划/编辑/草稿带 `historyKey/historyGeneration`，所有
+  读取按当前代际过滤；`DELETE project-history` 采集磁盘 + 全窗口内存 id、删除文件、递增代际、丢弃
+  全窗口内存记录、标记待处理草稿，并返回 `historyGeneration`/`clearedEditIds`；未保存工程清空同样
+  失效内存；`save`/另存为重键记录；
+- `cleared_record_ids` 墓碑过滤客户端旧 bundle 的 edits/plans/drafts/conversations/runs，旧窗口
+  `PUT` 不能复活；任务开始时捕获代际，`remember_edit`/`remember_plan` 拒绝跨代记录；
+- 展示历史仍完整，但模型上下文只来自当前代际与 `select_reference_edit`（见 I-028）。
+
+验证（`tests/iterative-edit/test_edit_isolation.py`，真实 HTTP + 磁盘 + 模拟 Provider 实际请求 +
+同 sessions 目录新进程重启）：清空后 `GET agent/edits` 空、历史文件 missing、`/agent/edits/{id}` 404；
+旧 bundle `PUT` 后 edits/plans/旧草稿不复活；清空后编辑的提示不含任何已清除 id 且
+`referenceEdit=null`；清空期间运行中的任务不写记录；清空后新编辑可应用/保存/重开；另存为保留
+实时记录；另一工程不受影响。浏览器 `m3-05a.clear-history-ui`、`m3-05a.save-after-clear-no-resurrect`、
+`m3-05a.reopen-history-and-export`。
 
 ## I-028 · P1 · 新对话沿用已丢弃编辑
 
-2026-12-14 待 M3-05a。丢弃候选后另起不带 conversationId 的编辑请求，模拟 Provider 的上一次编辑记录仍含该 ID 和 discarded。app.py 直接按 createdAt 取末项。分离历史展示与指代解析，仅用当前工程、同一对话、已应用且与当前图一致的记录。补同对话正例、新对话、撤销、过期和重开反例。证据 work/tl-05/discard.log。
+状态：**2026-12-14 已修复（M3-05a），12 月 15 日独立复验通过。**
+
+根因：`_edit_stage` 把 `saved_edits + edit_history_records` 按 `createdAt` 排序取末项，从不检查
+`status`、`conversationId`、`appliedRevision` 或目标是否仍在图中。
+
+修复：新增 `editplan.select_reference_edit`：仅接受同一工程、同一 `conversationId`、`status=applied`、
+`appliedRevision ≤ 当前 graphRevision`、目标节点仍存在（有缺失或零现存目标即排除）的记录；记录后的
+after 值与实时图一致为 `state=applied`，被撤销/手改为 `state=modified`；按 `stillApplied`、
+`appliedRevision`、`createdAt` 排序取一条；提示词只收到这一条参考与实时图（已应用计划仅作 stale
+hint），`edit.started` 暴露 `referenceEdit`/`editHistoryCount`。展示历史不受影响。
+
+验证（`ReferenceEditIsolationTest` 10 项，断言模拟 Provider 实际提示）：同对话已应用正例；丢弃候选
+不作指代；已应用记录后丢弃新候选仍指向已应用；新对话/无会话/他工程（同节点 id）无指代；撤销 →
+`modified`、重做 → `applied`；手改目标 → `modified`；删目标 → 无指代；保存重开仍解析；另存为保留。
+浏览器 `m3-05a.new-conversation-isolated`、`m3-05a.manual-edit-continue-ref`、`m3-05a.clarification-ui`。
+
+## I-029 · P2 · 推理型真实模型的结构化任务 token 预算未实测
+
+状态：待授权测试条件。M3-05a 将路由/计划/编辑计划/生成的默认值与安全上限集中到
+`anae_agent/model_params.py`（router 600/0.0、plan 4096/0.2、edit-plan 2400/0.1、generate 6000/0.2；
+上限 2048/16384/16384/16384），并按「服务端上限 > 用户 profile 设置（钳制并上报）> 默认」解析。
+推理型模型（DeepSeek thinking、Qwen enable_thinking 等）可能把思维链计入输出 token，真实场景下
+计划/编辑计划的 2400–4096 是否足够、钳制到 16384 是否符合服务商限制尚未验证。验收条件：有授权模型
+下记录各阶段 finish_reason、usage、截断率与 `params.clamped` 分布，按实测调整阶段默认/上限；不得
+静默覆盖用户设置。
+
+## I-030 · P3 · 统一入口 provider 故障映射为 422 默认状态
+
+状态：观察（既有行为，M3-05a 未改）。`POST /agent/route` 在 Provider 故障时返回
+`PROVIDER_ERROR`，但 `STATUS` 未列出该码，`_failure_status` 落到默认 422，日志/监控会显示为
+"Unprocessable Entity" 而非上游不可用。前端会回退到聊天流式路径并正确展示模型错误，用户可见行为
+无碍；建议把 `PROVIDER_ERROR`/超时映射到 502/504，并同步 HTTP 契约错误表。浏览器场景已把该 422 与
+完成后清理草稿的 404 记为 expected，不算作非预期错误。
+
+## I-031 · P3 · 清空创作历史后的待处理草稿与节点定位语义
+
+状态：待产品确认。M3-05a 的清空会丢弃内存编辑/计划记录（保证不复活），但用户清空前已生成的待处理
+草稿仍可应用/丢弃，只是不再写历史记录（`historyCleared`）。同时已应用 SoundPlan 记录被清除，之后
+的编辑计划不再获得逻辑声层/参数提示，需按当前图节点 id 定位与保留（提示词、测试与报告均按此设计）。
+若产品希望清空时同时让待处理草稿失效（或保留 SoundPlan 作为只读设计记录但不计入历史），需明确
+交互与 API 语义。
+
+## I-032 · P3 · `editDisplay` 与 `model.params` 增大草稿/计划/历史记录体积
+
+状态：观察（加性字段，旧记录兼容）。`editDisplay` 重复了编辑计划目标与 diff 中的部分信息（为让
+UI 拿到真实单位与当前值），`model.params` 写入计划/编辑计划/执行摘要；历史 50 条上限与 64 KiB 单条
+上限下当前样本远低于上限（金属样例约 4–8 KiB）。若目标数量接近预算上限（12 参数/层、8 层），需
+复核记录体积与带宽；必要时让 `editDisplay` 只出现在未应用草稿的响应中而不落盘，或改为精简键。
+
+## I-033 · P3 · A/B 试听响度仅按同条件渲染，无用户可调增益
+
+状态：待产品评估。A/B 试听对 base 与 candidate 使用相同 duration/sampleRate/channels 渲染（本轮
+1.0 s/48 kHz/mono），响度差异来自真实参数变化（decay 0.18→0.6 时尾段 RMS 1.34×），不做响度归一化，
+也没有用户可调监听增益。若后续需要「响度匹配」对比，应在同条件渲染之后再做感知响度估计（属 M3-06
+分析能力），当前不引入。
+
+## I-034 · P3 · 浏览器报告对有意触发错误的记录约定
+
+状态：已实施。`browser-verify.mjs` 新增 `expectedErrors` 机制：场景可登记预期状态码/URL/控制台文本，
+命中的错误单列在 `expectedNetworkErrors`/`expectedConsoleErrors`，仍写入报告，但不计为
+`networkErrors`/`consoleErrors`。本轮登记 3 类：编辑过期应用的 409（有意验证）、统一入口 provider
+故障的 422（错误恢复路径）、已完成草稿任务清理的 404。矩阵新增 `requestBody` 摘要便于定位失败请求。
+约束：只有确实由断言主动触发的拒绝才可登记 expected；不得用它掩盖意外错误。
+
+## I-035 · P2 · 取消按钮在历史栏下被遮挡
+
+2026-12-15 独立复验。1600×900 连续编辑后 m3-05a.cancel-edit-task 点击中心命中 BUTTON.history-toggle，取消按钮纵向范围 127–158，面板从 139 开始。1920×1080 复跑成功，取消未写入。待区分滚动定位与实际遮挡，检查吸顶栏和滚动留白，保留真实点击断言。证据 work/tl-05a-review/。

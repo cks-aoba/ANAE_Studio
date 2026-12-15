@@ -1,3 +1,29 @@
+# 2026-12-15 · M3-05a 联合技术验收通过
+
+基线 b32e454 加交付。清空后重存仍为零，后续模型请求无清除、丢弃 ID。Python 11 组 1127 运行、1126 通过、1 跳过，Node 868 通过，构建通过。浏览器编辑 1600×900 为 22/23（I-035），1920×1080 为 23/23。agent 27/27、agent-draft 13/13、sound-planning 11/11、audio 4/4，含环境检查。模拟 Provider 配合真实 SDK 与原生引擎。真实模型及人工听评未验证。证据 work/tl-05a-review/。
+
+# 2026-12-14 · M3-05a 历史隔离返修与新版 Studio 联合交付（Programmer 自测，待统一复验）
+
+基线 2c7761f（M3-05 `f8b74c9` + 新版前端 `3043fcc`/`4f7f661`）。未提交、未推送、未切换分支、未占用 5199；`work/tl-05*` 证据保持原样。报告：[m3-05a-integration.md](development/m3-05a-integration.md)。
+
+- **I-027**：按工程身份维护历史代际与清空 ID 墓碑（edits/plans/drafts/conversations/runs）；清空采集磁盘+全部窗口 id、删除文件、递增代际、丢弃全窗口内存记录、标记待处理草稿；旧窗口旧 bundle 的 `PUT`、迟到任务、重启均不复活；未保存工程清空同样失效内存；保存/另存为重键记录。新增 7+1 项真实 HTTP/磁盘/重启/多工程测试。
+- **I-028**：`select_reference_edit` 仅接受同工程同对话、`applied`、`appliedRevision ≤ 当前`、目标仍存在且至少一个现存目标的记录；after 值比对给出 `applied`/`modified`；丢弃/失败/过期/新对话/他工程/删目标均无指代；重开、另存为、撤销重做、手改均有真实 Provider 请求断言（10 项）。
+- **模型参数**：`model_params.py` 统一默认值/安全上限/优先级（服务端上限 > profile 设置（钳制并上报）> 任务默认）；移除编辑规划写死 1800/0.1；路由/计划/编辑计划/生成传 `stage=`；`model.params` 记录在计划与执行摘要；8 项测试断言实际请求体与钳制上报。
+- **I-024**：服务端编辑草稿不再推进原计划生命周期；新前端编辑记录独立（`upsertHistoryEdit`），应用/丢弃/409 不再改 `historyPlans`；原计划仅只读展示且映射按当前图重算。
+- **新前端**：显式透传路由 `mode`；编辑卡（意图/单位前后值/结构/保留/共享影响/诊断/代码）；A/B 互斥试听（真实 base/candidate、迟到响应丢弃与 blob 释放）；`edit.*` 阶段时间线；澄清卡；编辑历史（`listAgentEdits` + `edits[]`）；409/`EDIT_LOCKED`/取消/重试；四语资源；保留节点可视化/主题/缩放/导出。
+- **契约**：`model.params`（SoundPlan/SoundEditPlan Schema + 样例刷新）、`editDisplay`（草稿加性字段）、`ModelTaskParams`/`SoundEditDisplay` 类型；事件与 HTTP 文档补记。
+
+读数：
+
+| 项 | 结果 |
+| --- | --- |
+| Python | **1116 运行 / 1115 通过 / 1 跳过**（iterative-edit 100、sound-plan 131、programming 25、project-history 67、script-execution 19、agent-history 86、agent-provider 78、python-core 357、python-sdk 161、anae-api 92） |
+| Node / 类型 / 构建 | `npm test` 868 / 868；`vue-tsc --noEmit` 与 `npm run build` 通过；`git diff --check` 干净 |
+| 浏览器 `iterative-editing` | 22/22 功能 + 1 环境；30 张截图；0 非预期控制台/网络错误；1 次有意 409 记为 expected |
+| 回归 | `agent` 26/26、`agent-draft` 12/12、`sound-planning` 10/10、`audio` 3/3（各 +1 环境项） |
+
+证据：`work/m3-05a/`（`logs/`、`final-*/results-ui.json`、`final-*/fixtures/shots/`、`final2-agent/`）。未验证：真实模型与人工听评、M3-06。
+
 # 2026-12-14 · M3-05 独立验收未通过，待 M3-05a
 
 基线 0a96d33 加本次交付。Python 11 组 1099 运行，1098 通过，1 跳过。Node 862 通过，类型检查和独立构建通过。现有 Studio iterative-editing 7/7、sound-planning 11/11、agent-draft 13/13。模拟 Provider 配合真实 SDK 和原生引擎。独立 HTTP 反例发现清空后编辑回写及新对话携带丢弃记录，详见 issue.md I-027、I-028 与 work/tl-05/。未验证真实模型、人工听评和新版前端。

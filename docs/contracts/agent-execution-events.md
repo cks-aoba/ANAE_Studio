@@ -281,7 +281,7 @@ into a run envelope.
 
 | 事件 | 时机 | 关键载荷 |
 | --- | --- | --- |
-| `edit.started` | 读取实时图/计划/上一次编辑后，发起编辑规划调用前 | `editId`, `requestText`, `graphRevision`, `baseGraphRevision`, `nodeCount`, `hasAppliedPlan`, `appliedPlanId`, `planStale`, `hasPreviousEdit`, `planDifferences` |
+| `edit.started` | 读取实时图/计划/参考编辑后，发起编辑规划调用前（M3-05a 增 `referenceEdit{editId,state,appliedRevision,targetNodes,missingTargetNodes}` 与 `editHistoryCount`；无有效参考时 `referenceEdit:null`） | `editId`, `requestText`, `graphRevision`, `baseGraphRevision`, `nodeCount`, `hasAppliedPlan`, `appliedPlanId`, `planStale`, `hasPreviousEdit`, `planDifferences` |
 | `edit.targets.located` | 编辑计划通过宿主校验后 | `editId`, `intent{summary, editType}`, `targets`（摘要）, `preserve`, `sharedImpact` |
 | `edit.dependencies.checked` | 生成**之前**的锁定与共享预检 | `blocked`, `blockers[{code,target,message}]`, `affectedPlanLayers`, `affectedGraphLayers`, `otherAffectedPlanLayers`, `sharedCandidates`, `additiveSharedNodes` |
 | `edit.plan.created` | 编辑计划通过校验、预检未阻断 | `editId`, `editPlan`, `summary`, `editType`, `targets`, `preserve`, `sharedImpact`, `notes` |

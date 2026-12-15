@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from . import model_params
 from .config import SettingsStore
 from .contracts import ModelRequest, ChatMessage, ProfileConfig
 from .conversations import ConversationRuns
@@ -238,6 +239,7 @@ class AgentService:
 
     def generate_once(self, messages: Sequence[Mapping[str, Any]], *,
                       profile_id: Optional[str] = None,
+                      stage: Optional[str] = None,
                       max_tokens: Optional[int] = None,
                       temperature: Optional[float] = None,
                       timeout_ms: int = 90_000,
@@ -273,14 +275,27 @@ class AgentService:
             else:
                 chat.append(ChatMessage(role=role, content=content))
         options = resolved.config.options
-        effective_max_tokens = max_tokens if max_tokens is not None else options.max_output_tokens
-        effective_temperature = temperature if temperature is not None else options.temperature
+        # M3-05a: one precedence chain for every structured task. Explicit
+        # arguments stay supported for callers that are not stage-based; the
+        # preferred path is `stage=` so the user's profile settings win over
+        # task defaults and the server's per-stage safety bounds are applied.
+        params: Optional[Dict[str, Any]] = None
+        if stage is not None:
+            params = model_params.resolve_model_parameters(options, stage)
+            effective_max_tokens = params["maxTokens"]
+            effective_temperature = params["temperature"]
+        else:
+            effective_max_tokens = (max_tokens if max_tokens is not None
+                                    else options.max_output_tokens)
+            effective_temperature = (temperature if temperature is not None
+                                     else options.temperature)
         request = ModelRequest(
             model=resolved.config.model_id,
             messages=chat,
             system=system,
             temperature=effective_temperature,
             max_tokens=effective_max_tokens,
+            top_p=(None if params is None else params.get("topP")),
             stream=False,
             timeout_ms=options.timeout_ms or timeout_ms,
             thinking=options.thinking,
@@ -307,6 +322,8 @@ class AgentService:
             "latencyMs": response.latency_ms,
             "firstTokenMs": response.first_token_ms,
             "profileId": resolved.id,
+            # M3-05a: the parameters the provider really received.
+            "params": params,
         }
 
 

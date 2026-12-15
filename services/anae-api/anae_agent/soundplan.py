@@ -111,7 +111,9 @@ _PROJECT_KEYS = {"sessionId", "graphId", "fileName"}
 _MODEL_KEYS = {"model", "provider", "route", "latencyMs", "usage",
                # M3-04a: providers mark deterministic mock numbers, and the plan
                # keeps that flag so no UI can present them as a real bill.
-               "synthetic"}
+               "synthetic",
+               # M3-05a: the effective generation parameters of this call.
+               "params"}
 _USAGE_KEYS = {"inputTokens", "outputTokens", "totalTokens", "reasoningTokens"}
 _INTENT_KEYS = {
     "summary", "requestText", "designType", "durationSeconds", "sources",
@@ -1414,6 +1416,8 @@ def bind_host_identity(plan: Mapping[str, Any], *, identity: Mapping[str, Any],
         "latencyMs": None if model is None else model.get("latencyMs"),
         "usage": _canonical_usage(None if model is None else model.get("usage")),
         "synthetic": None if model is None else model.get("synthetic"),
+        # M3-05a: effective generation parameters of this call (additive).
+        "params": None if model is None else model.get("params"),
     }
     bound.setdefault("support", {})
     bound.setdefault("diagnostics", [])

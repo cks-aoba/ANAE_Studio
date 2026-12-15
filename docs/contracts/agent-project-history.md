@@ -103,6 +103,7 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
 
 - `apps/anae-editor/src/studio/store/projectStore.ts`：`bootstrap()` 每次启动创建 starter 工程；`openProjectPath()` 走 `POST /projects/open`；`saveProject()`/`saveProjectAs()` 最终都调用 `persistProjectFile()` → `POST /projects/{sid}/save`，成功后才更新 `projectPath`；规范化函数 `normalizeProjectPath()` 只在客户端补 `.soundgraph` 后缀，不做 canonical 化（canonical 由服务端做）。
 - `apps/anae-editor/src/studio/agent/useAgentChat.ts`：会话只把 conversation id 放进 localStorage（`anae.agentConversationId`），消息内容存服务端内存；刷新/重启会丢（M3-01 过渡行为）。
+- M3-05a：`GET /agent/edits` 与历史合并按工程身份的历史代际/清空墓碑过滤；`DELETE project-history` 递增代际并丢弃内存记录（返回 `historyGeneration`/`clearedEditIds`）；`edits[]` 的展示历史与模型指代解析分离（`select_reference_edit`）。证据：tests/iterative-edit/test_edit_isolation.py。
 - `services/anae-api/app.py`：`POST /projects`、`POST /projects/open`（canonical path 幂等复用 + `reused`）、`POST /projects/{sid}/save`（canonical path 所有权，跨会话 423 `LOCKED_SCOPE`）、`ANAE_SESSIONS_DIR` 路径根与逃逸拒绝。
 - `packages/anae-core/python/anae_core/project_v4.py` 与 `anae_sdk/project_io.py`：v4 严格读写，未知字段拒绝；SDK 原子写（临时文件 + `os.replace`）。历史**不得**改动这两个模块的格式与行为。
 

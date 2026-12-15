@@ -173,6 +173,71 @@
             "boolean",
             "null"
           ]
+        },
+        "params": {
+          "description": "M3-05a 加性字段：本次调用实际使用的生成参数（用户设置优先于任务默认值，并受服务端阶段安全上限约束）。旧计划没有该字段。",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "stage": {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                "maxTokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 32768
+                },
+                "temperature": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 2
+                },
+                "topP": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "maxTokensSource": {
+                  "type": "string",
+                  "enum": [
+                    "profile",
+                    "default"
+                  ]
+                },
+                "temperatureSource": {
+                  "type": "string",
+                  "enum": [
+                    "profile",
+                    "default"
+                  ]
+                },
+                "topPSource": {
+                  "type": "string",
+                  "enum": [
+                    "profile",
+                    "default"
+                  ]
+                },
+                "clamped": {
+                  "type": "array",
+                  "maxItems": 4,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 32
+                  }
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

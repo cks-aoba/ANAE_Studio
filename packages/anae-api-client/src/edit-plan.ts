@@ -219,6 +219,19 @@ export interface SoundEditIntent {
   readonly requestText?: string;
 }
 
+/** The effective generation parameters of one model call (M3-05a). */
+export interface ModelTaskParams {
+  readonly stage?: string;
+  readonly maxTokens?: number;
+  readonly temperature?: number;
+  readonly topP?: number | null;
+  readonly maxTokensSource?: "profile" | "default";
+  readonly temperatureSource?: "profile" | "default";
+  readonly topPSource?: "profile" | "default";
+  /** Parameters the server safety bounds had to clamp (reported, not silent). */
+  readonly clamped?: readonly string[];
+}
+
 export interface SoundEditModelUsage {
   readonly inputTokens?: number | null;
   readonly outputTokens?: number | null;
@@ -235,6 +248,63 @@ export interface SoundEditModel {
   readonly latencyMs: number | null;
   readonly usage: SoundEditModelUsage | null;
   readonly synthetic?: boolean | null;
+  readonly params?: ModelTaskParams | null;
+}
+
+/** One parameter target with the facts the UI needs to show before/after. */
+export interface SoundEditDisplayParameter {
+  readonly nodeId: string;
+  readonly parameterId: string;
+  readonly moduleId?: string | null;
+  readonly moduleVersion?: string | null;
+  /** Real catalog unit (e.g. `s`, `Hz`, `linear`); never guessed in the UI. */
+  readonly unit?: string;
+  readonly change?: SoundParameterChange;
+  readonly before?: number | null;
+  readonly expectedValue?: number | null;
+  readonly minimum?: number | null;
+  readonly maximum?: number | null;
+  readonly reason?: string;
+}
+
+export interface SoundEditDisplayEnvelope {
+  readonly nodeId: string;
+  readonly parameterId: string;
+  readonly moduleId?: string | null;
+  readonly unit?: string;
+  readonly before?: readonly SoundEditEnvelopePoint[] | null;
+  readonly expectedPoints?: readonly SoundEditEnvelopePoint[] | null;
+  readonly reason?: string;
+}
+
+/** UI-ready, host-computed display data of one edit draft (`draft.editDisplay`). */
+export interface SoundEditDisplay {
+  readonly intent?: SoundEditIntent;
+  readonly targets?: {
+    readonly parameters: readonly SoundEditDisplayParameter[];
+    readonly envelopes: readonly SoundEditDisplayEnvelope[];
+    readonly layers: readonly {
+      readonly layerId: string;
+      readonly name?: string;
+      readonly nodeIds?: readonly string[];
+      readonly reason?: string;
+    }[];
+    readonly nodes: readonly { readonly nodeId: string; readonly moduleId?: string | null }[];
+    readonly newNodes: readonly {
+      readonly nodeId: string;
+      readonly moduleId: string;
+      readonly moduleVersion: string;
+      readonly layerId?: string;
+      readonly purpose?: string;
+    }[];
+    readonly removeNodes: readonly { readonly nodeId: string; readonly reason?: string }[];
+    readonly newConnections: readonly SoundEditNewConnection[];
+    readonly removeConnections: readonly SoundEditRemoveConnection[];
+    readonly output: SoundEditEndpoint | null;
+  };
+  readonly preserve?: readonly Readonly<Record<string, unknown>>[];
+  readonly sharedImpact?: readonly SoundEditSharedImpactResult[];
+  readonly scopePassed?: boolean | null;
 }
 
 /** Host-verified outcome of the edit plan against the candidate graph. */
@@ -292,6 +362,10 @@ export interface SoundEditNodeFieldChange {
   readonly parameterId?: string;
   readonly before: unknown;
   readonly after: unknown;
+  /** M3-05a: real module id of the owning node (UI display). */
+  readonly moduleId?: string | null;
+  /** M3-05a: real catalog unit of the changed parameter (e.g. `s`, `Hz`). */
+  readonly unit?: string;
 }
 
 export interface SoundEditNodeChange {
@@ -395,6 +469,8 @@ export interface SoundEditScope {
   readonly affectedNodeIds?: readonly string[];
   readonly affectedLayerIds?: readonly string[];
   readonly affectedGraphLayers?: readonly string[];
+  /** M3-05a: UI-ready display facts (units, layers) computed by the host. */
+  readonly display?: SoundEditDisplay | null;
 }
 
 /** A non-blocking honesty note attached to an edit plan (for example a static

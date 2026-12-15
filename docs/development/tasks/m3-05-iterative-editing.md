@@ -1,6 +1,6 @@
 # M3-05 · Iterative Editing 多轮局部编辑
 
-2026-12-14 · M3-05 独立验收未通过，待 M3-05a 返修与新版 Studio 对接。基线 main 0a96d33，依赖 M3-03 与 M3-04a。建议分支 feat/m3-05-iterative-editing。返修从 M3-05a 起。一次交付。
+2026-12-14 · M3-05a 联合技术验收通过。基线 main 0a96d33，依赖 M3-03 与 M3-04a。建议分支 feat/m3-05-iterative-editing。返修从 M3-05a 起。一次交付。
 
 ## 用户目标与前端分工
 
@@ -80,10 +80,38 @@
 
 ## M3-05a · 历史隔离返修与新版 Studio 联合交付
 
-待 Programmer 执行。集成基线 2c7761f，包含 M3-05 f8b74c9 和 PR #7 合并后的 main 3043fcc（update/frontend 4f7f661）。继续 feat/m3-05-iterative-editing。以下要求取代此前的前端冻结与分开交付安排。按顺序连续完成，统一验收，不启动 M3-06。
+已完成。集成基线 2c7761f，包含 M3-05 f8b74c9 和 PR #7 合并后的 main 3043fcc（update/frontend 4f7f661）。继续 feat/m3-05-iterative-editing。以下要求取代此前的前端冻结与分开交付安排。按顺序连续完成，统一验收，不启动 M3-06。
 
 1. 修复 issue.md I-027、I-028。清空后服务端和客户端的历史、上下文、重试队列及迟到任务不能把旧记录带回查询、模型请求或磁盘。覆盖同文件多窗口和不同工程。保留工程、素材、设置和清空后新记录。展示历史与指代解析分离，仅同一工程同一对话已应用且当前图仍有效的结果可作指代依据。覆盖丢弃、撤销重做、手改、过期、新对话、保存重开。核验真实 HTTP、磁盘和模拟 Provider 收到的请求。
 2. 对照 docs/development/m3-05-frontend-handoff.md 第 1 至 6 节和实际 API Client。允许修改 apps/anae-editor/src 下 Agent、面板、工作台、播放、工程状态和四语资源等必要文件。沿用统一输入，显式透传路由 mode、会话、基准修订，处理 edit.*、澄清回复、取消、锁冲突、409 和重试。禁止猜测已成功。复查 app.py 编辑规划固定 max_tokens=1800 和 temperature=0.1 对 PR #7 模型设置的覆盖，统一配置优先级与安全上限并断言实际请求。
 3. 草稿展示真实目标、参数前后值、结构差异、保护约束、诊断及代码。通过现有 preview 的 base/candidate 同条件互斥试听，避免迟到音频串播，试听不改工程。确认一次只写一笔事务。修复 I-024，编辑生命周期和原始 SoundPlan 分离。用 listAgentEdits/getAgentEdit 和 edits[] 展示、恢复、去重、清除历史；校验保存、另存为、CAS、重开、跨工程隔离与旧格式。
 4. 保留新版节点可视化、渐变曲线、合成器主题、缩放、繁中、WAV/MP3/OGG 导出和 Provider 设置。验证动态效果跟随真实状态。音频导出按实际支持情况测试格式与内容，不得夹带私人历史。禁止整套替换新版文件。同步 Schema、类型、契约和前端交接文档。
 5. 新版 Studio 走统一输入，连续生成金属碰撞、延长高频共鸣、降低该层增益、增加低频层；覆盖手改保留、非金属例、歧义、清空、取消、试听、应用、撤销重做、保存重开再编辑。新增浏览器断言检查实际 UI、网络请求和修订，不能仅靠 API 旁路。两种分辨率及缩放主题检查。运行受影响 Python、Node、类型、构建、agent、agent-draft、sound-planning、iterative-editing。独立端口与会话，不动 5199。报告 docs/development/m3-05a-integration.md 提供命令、截图、音频、脱敏请求及剩余问题，区分模拟与真实模型、客观指标与听评。普通问题登记，交 Tech Leader 统一复验。
+
+### M3-05a 实施记录 · Programmer 自测通过，2026-12-15 独立技术验收通过
+
+基线 `2c7761f`（M3-05 `f8b74c9` + 新版前端 `3043fcc`/`4f7f661`），分支
+`feat/m3-05-iterative-editing`，未提交、未推送、未切分支。报告：
+[m3-05a-integration.md](../m3-05a-integration.md)。
+
+**交付**
+
+- I-027：历史代际 + 清空 ID 墓碑（edits/plans/drafts/conversations/runs）+ 迟到任务代际校验 + 保存/另存为重键；清空后磁盘/查询/模型请求/旧窗口 `PUT`/重启均不复活；新记录与工程保留；`DELETE` 返回 `historyGeneration`/`clearedEditIds`，`GET agent/edits` 返回 `historyGeneration`。
+- I-028：`editplan.select_reference_edit` 仅接受同工程同对话、已应用、`appliedRevision ≤ 当前`、目标仍存在的记录；after 值比对给出 `applied`/`modified`；展示历史完整；`edit.started` 暴露 `referenceEdit`/`editHistoryCount`。
+- 模型参数：`anae_agent/model_params.py` 统一阶段默认值/安全上限/优先级；路由、计划、编辑计划、生成全部 `stage=`；`model.params` 写入计划与执行摘要；移除编辑规划固定 1800/0.1；聊天流式继续用 profile 设置。
+- I-024：服务端编辑生命周期与原始 SoundPlan 分离；新前端 `upsertHistoryEdit`，应用/丢弃/409 不再改写 `historyPlans`。
+- 新 Studio：`mode` 透传、编辑卡（真实单位前后值/结构/保留/共享影响/诊断/代码）、A/B 互斥试听与 blob 释放、`edit.*` 阶段、澄清卡、编辑历史、409/锁冲突/取消/重试；保留节点可视化、主题、缩放、繁中、WAV/MP3/OGG 导出与 Provider 设置。
+- 契约：`model.params`（两份 Schema + 样例）、`editDisplay`、`ModelTaskParams`/`SoundEditDisplay`、事件/HTTP/历史文档加性说明；交接文档补 M3-05a 落地说明。
+
+**验证**
+
+- Python：1116 运行 / 1115 通过 / 1 跳过（iterative-edit 100、sound-plan 131、programming 25、project-history 67、script-execution 19、agent-history 86、agent-provider 78、python-core 357、python-sdk 161、anae-api 92）。
+- Node：868 / 868；`vue-tsc --noEmit`、`npm run build`、`git diff --check` 通过。
+- 浏览器（独立端口/会话目录）：`iterative-editing` 22/22 功能 + 1 环境（30 张截图；0 非预期控制台/网络错误；1 次有意 409 记为 expected）；回归 `agent` 26/26、`agent-draft` 12/12、`sound-planning` 10/10、`audio` 3/3（各 +1 环境项）。
+- 证伪项：清空后旧 bundle 回写、迟到任务注入、旧窗口/重启恢复、新对话/丢弃/过期/新工程指代、手改后 `modified`、删目标、锁冲突、取消、409、重复应用、重开/另存为，均有真实 HTTP/磁盘/模拟 Provider 请求或浏览器断言。
+
+**未完成 / 遗留**
+
+- 真实模型与人工听评未运行（无授权凭据）；M3-06 未启动。
+- 清空历史同时清除已应用 SoundPlan 记录；之后编辑按节点 id 定位/保留（已文档化并按此测试）。
+- 新登记问题见 `issue.md`（推理型模型参数预算、`editDisplay`/`model.params` 体积、清空后待处理草稿生命周期、A/B 无用户可调增益、浏览器 expected-error 约定）；I-001 已在本轮脚本中稳定（wait 本轮流式请求），已复验后关闭。

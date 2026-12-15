@@ -673,3 +673,20 @@
 6. 撤销/重做各一次；保存、关闭、重开，确认编辑记录、原计划、图都在；重开后继续一轮编辑；
 7. 构造 409（生成草稿后手工改参数再应用）、澄清（"把那个声音调低一点。"）、锁定（锁一个
    目标节点再改它），核对错误码、无写入与可重新生成。
+
+---
+
+## M3-05a 落地说明（2026-12-14，新版 Studio 已接入）
+
+本交接材料第 1–6 节所述接口与类型已在新版 Studio 落地，交付报告见
+[m3-05a-integration.md](m3-05a-integration.md)。实现要点与对第 6 节「需适配点」的回应：
+
+- **显式 `mode`**：`useAgentChat.send()` 将 `route.mode` 透传为 `startSoundDraftTask` 的 `mode`，不再依赖服务端 pending route 记忆；任务始终带 `conversationId` 与 `expectedGraphRevision`。
+- **编辑卡**：`AgentDraftCard` 渲染 `editPlan`/`editScope`/`editDiff`/`editNotes`/`editDisplay`；优先使用 `editDisplay` 中的真实单位与当前值（`decay` 显示 `0.18 s → 0.6 s`），并展示结构变更、保留逐项 ✓/✗、共享影响、违规与诚实提示；原创建草稿展示保留。
+- **A/B 试听**：`previewSoundDraft(side)` 渲染真实 base/candidate；`selectPreviewSide` 互斥切换单 `<audio>`；令牌 + side + draftId 校验丢弃迟到响应并 revoke；停止/切换/清空/应用/丢弃/切工程/新任务都释放旧音源；试听不写工程（服务端 `side` 与 `X-ANAE-Preview-*` 头沿用）。
+- **编辑阶段**：`draft-timeline.ts` 新增 `editRead/editLocate/editDependencies/editRender/editDiff/editConstraints`，只由真实 `edit.*` 事件驱动；`edit.clarification` 显示澄清卡（候选按钮 + 补充输入继续）。
+- **编辑历史**：`listAgentEdits` + 历史 bundle `edits[]`；`[data-edit-history]` 折叠列表；清空/切工程/保存/另存为/重开均以服务端为准，清空后旧响应不能回填（本地令牌）。
+- **I-024**：编辑草稿的 `draft.created`/`apply`/`discard`/409 不再调用 `upsertHistoryPlan`；`upsertHistoryEdit` 维护独立记录；原 SoundPlan 只读展示。
+- **错误**：`REVISION_CONFLICT` 409 → 草稿过期 + 历史 `expired` + 错误横幅；`EDIT_LOCKED`/`EDIT_SCOPE_VIOLATION`/`EDIT_CANDIDATE_UNRENDERABLE` 走错误横幅与草稿诊断；「修正并重新生成」保留。
+- **新增加性字段**：`draft.editId`、`draft.editDisplay`、`draft.modelParams`、`plan.model.params`、`editPlan.model.params`、`GET /agent/edits` 的 `historyGeneration`、删除历史的 `historyGeneration`/`clearedEditIds`、`edit.started.referenceEdit`/`editHistoryCount`、`SoundEditNodeFieldChange.unit/moduleId`。旧字段与语义未破坏。
+- **测试入口**：`tests/iterative-edit/test_edit_isolation.py`（18）、`test_model_parameters.py`（8）、`tests/anae-editor/*`（Node 868）；浏览器 `--scenario iterative-editing`（22 项功能 + 1 环境，41 张截图）。

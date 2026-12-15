@@ -1250,6 +1250,8 @@ def bind_edit_identity(plan: Mapping[str, Any], *, identity: Mapping[str, Any],
         "usage": soundplan._canonical_usage(
             None if model is None else model.get("usage")),
         "synthetic": None if model is None else model.get("synthetic"),
+        # M3-05a: effective generation parameters (auditable, additive field).
+        "params": None if model is None else model.get("params"),
     }
     bound.setdefault("diagnostics", [])
     bound["scopeCheck"] = None
@@ -2156,6 +2158,188 @@ def _envelope_equal_map(left: Any, right: Any) -> bool:
     if set(before) != set(after):
         return False
     return all(_envelope_equal(before[key], after[key]) for key in before)
+
+
+def _target_nodes_from_record(record: Mapping[str, Any]) -> Tuple[Set[str], Set[str]]:
+    """(nodes the edit targets, nodes the edit deliberately removed)."""
+
+    plan = record.get("editPlan") if isinstance(record.get("editPlan"), Mapping) else {}
+    targets = plan.get("targets") if isinstance(plan.get("targets"), Mapping) else {}
+    targeted: Set[str] = set()
+    for name in ("nodes", "parameters", "envelopes"):
+        for item in targets.get(name) or []:
+            if isinstance(item, Mapping) and isinstance(item.get("nodeId"), str):
+                targeted.add(item["nodeId"])
+    for name in ("layers",):
+        for item in targets.get(name) or []:
+            if not isinstance(item, Mapping):
+                continue
+            for node_id in item.get("nodeIds") or []:
+                if isinstance(node_id, str):
+                    targeted.add(node_id)
+    for item in targets.get("newNodes") or []:
+        if isinstance(item, Mapping) and isinstance(item.get("nodeId"), str):
+            targeted.add(item["nodeId"])
+    removed: Set[str] = set()
+    for item in targets.get("removeNodes") or []:
+        if isinstance(item, Mapping) and isinstance(item.get("nodeId"), str):
+            removed.add(item["nodeId"])
+    return targeted - removed, removed
+
+
+def _after_changes(record: Mapping[str, Any]) -> List[dict]:
+    scope = record.get("scopeCheck") if isinstance(record.get("scopeCheck"), Mapping) else {}
+    diff = scope.get("diff") if isinstance(scope.get("diff"), Mapping) else {}
+    nodes = diff.get("nodes") if isinstance(diff.get("nodes"), Mapping) else {}
+    changes: List[dict] = []
+    for node in nodes.get("changed") or []:
+        if not isinstance(node, Mapping):
+            continue
+        node_id = node.get("nodeId")
+        if not isinstance(node_id, str):
+            continue
+        for change in node.get("changes") or []:
+            if isinstance(change, Mapping):
+                changes.append({"nodeId": node_id,
+                                "field": change.get("field"),
+                                "parameterId": change.get("parameterId"),
+                                "after": change.get("after")})
+    return changes
+
+
+def _after_state_holds(record: Mapping[str, Any],
+                       graph: Mapping[str, Any]) -> bool:
+    """Whether the recorded post-edit values are still the live values."""
+
+    nodes = {str(node.get("id")): node for node in graph.get("nodes") or []
+             if isinstance(node, Mapping)}
+    for change in _after_changes(record):
+        node = nodes.get(change.get("nodeId"))
+        if node is None:
+            return False
+        field = change.get("field")
+        parameter_id = change.get("parameterId")
+        after = change.get("after")
+        if field == "parameters":
+            if not isinstance(parameter_id, str):
+                return False
+            actual = (node.get("parameters") or {}).get(parameter_id)
+            if not _values_equal(actual, after):
+                return False
+        elif field == "envelopes":
+            if not isinstance(parameter_id, str):
+                return False
+            actual_points = (node.get("envelopes") or {}).get(parameter_id)
+            if not _envelope_equal(actual_points, after):
+                return False
+    return True
+
+
+def select_reference_edit(records: Sequence[Mapping[str, Any]],
+                          graph: Mapping[str, Any], *,
+                          conversation_id: Any = None,
+                          current_revision: Optional[int] = None
+                          ) -> Optional[Dict[str, Any]]:
+    """Pick the *one* prior edit this turn may refer to ("刚才那层").
+
+    Display history is complete and separate from this: only a record that
+
+    * was actually **applied** (never discarded / failed / expired / pending),
+    * belongs to the **same conversation** (a new conversation must not inherit
+      the previous one's references),
+    * was applied at or before the current graph revision and is not older than
+      any history clear (the caller already filtered generations),
+    * still has its target nodes in the live graph,
+
+    may act as a reference. ``state`` says whether the recorded post-edit values
+    are still live (``applied``) or the user has since undone/hand-edited them
+    (``modified``); the prompt always adds the live graph, so either way the
+    current document wins. Returns ``None`` when nothing qualifies.
+    """
+
+    if not isinstance(conversation_id, str) or conversation_id == "":
+        return None
+    nodes = {str(node.get("id")) for node in graph.get("nodes") or []
+             if isinstance(node, Mapping)}
+    candidates: List[dict] = []
+    for record in records:
+        if not isinstance(record, Mapping):
+            continue
+        if record.get("status") != "applied":
+            continue
+        if record.get("conversationId") != conversation_id:
+            continue
+        applied = record.get("appliedRevision")
+        if isinstance(applied, bool) or not isinstance(applied, int):
+            continue
+        if isinstance(current_revision, int) and not isinstance(current_revision, bool) \
+                and applied > current_revision:
+            continue
+        targeted, removed = _target_nodes_from_record(record)
+        missing = sorted(node_id for node_id in targeted if node_id not in nodes)
+        present = sorted(node_id for node_id in targeted if node_id in nodes)
+        if missing or not present:
+            # The target no longer exists (user deleted it, or a structural edit
+            # removed everything it named): it cannot be the object "that layer".
+            continue
+        still_applied = _after_state_holds(record, graph)
+        candidates.append({
+            "record": record,
+            "present": present,
+            "missing": missing,
+            "removed": sorted(removed),
+            "stillApplied": still_applied,
+            "appliedRevision": applied,
+            "createdAt": str(record.get("createdAt") or ""),
+        })
+    if not candidates:
+        return None
+    # Prefer a record whose targets and post-edit values are still live, then the
+    # most recently applied revision (not merely the newest createdAt).
+    candidates.sort(key=lambda item: (
+        item["stillApplied"], item["appliedRevision"], item["createdAt"]), reverse=True)
+    chosen = candidates[0]
+    record = chosen["record"]
+    plan = record.get("editPlan") if isinstance(record.get("editPlan"), Mapping) else {}
+    targets = plan.get("targets") if isinstance(plan.get("targets"), Mapping) else {}
+
+    def _trim(items: Any, key: str) -> List[dict]:
+        result: List[dict] = []
+        for item in items or []:
+            if not isinstance(item, Mapping):
+                continue
+            entry = {"nodeId": item.get("nodeId")}
+            if isinstance(item.get(key), str):
+                entry[key] = item[key]
+            if isinstance(item.get("layerId"), str):
+                entry["layerId"] = item["layerId"]
+            if isinstance(item.get("reason"), str) and item["reason"]:
+                entry["reason"] = item["reason"][:120]
+            result.append(entry)
+        return result
+
+    return {
+        "editId": record.get("editId"),
+        "summary": record.get("summary"),
+        "editType": record.get("editType"),
+        "status": record.get("status"),
+        "state": "applied" if chosen["stillApplied"] else "modified",
+        "conversationId": conversation_id,
+        "appliedRevision": chosen["appliedRevision"],
+        "createdAt": record.get("createdAt"),
+        "targetNodes": chosen["present"],
+        "missingTargetNodes": chosen["missing"],
+        "removedTargetNodes": chosen["removed"],
+        "targets": {
+            "nodes": _trim(targets.get("nodes"), "nodeId"),
+            "parameters": _trim(targets.get("parameters"), "parameterId"),
+            "envelopes": _trim(targets.get("envelopes"), "parameterId"),
+            "layers": [{"layerId": item.get("layerId")}
+                       for item in targets.get("layers") or []
+                       if isinstance(item, Mapping) and isinstance(item.get("layerId"), str)],
+        },
+        "preserve": plan.get("preserve") if isinstance(plan.get("preserve"), Mapping) else {},
+    }
 
 
 def scope_diagnostics(scope: Mapping[str, Any]) -> List[dict]:

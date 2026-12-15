@@ -66,8 +66,12 @@ class RouteAndDiagnosticsApiTest(unittest.TestCase):
         self.assertEqual(body["value"]["context"], "")
         request = self.fake.last_request()
         self.assertEqual(request["method"], "POST")
-        self.assertNotIn("max_tokens", request["body"])
-        self.assertNotIn("temperature", request["body"])
+        # M3-05a: every structured call goes through the shared stage resolver.
+        # The router keeps a bounded output budget (server safety limit) and the
+        # stage default when the profile sets nothing.
+        self.assertEqual(request["body"]["max_tokens"], 600)
+        self.assertEqual(request["body"]["temperature"], 0.0)
+        self.assertLessEqual(request["body"]["max_tokens"], 2048)
         system = request["body"]["messages"][0]
         self.assertEqual(system["role"], "system")
         self.assertIn("不要依赖关键词", system["content"])
