@@ -225,9 +225,17 @@ export interface ModelTaskParams {
   readonly maxTokens?: number;
   readonly temperature?: number;
   readonly topP?: number | null;
-  readonly maxTokensSource?: "profile" | "default";
+  readonly maxTokensSource?: "profile" | "default" | "default-thinking";
   readonly temperatureSource?: "profile" | "default";
   readonly topPSource?: "profile" | "default";
+  /** M3-05b: the thinking switch actually requested for this call. */
+  readonly thinking?: boolean;
+  readonly thinkingSource?: "profile" | "default";
+  /** M3-05b: the wall-clock timeout the call was given. */
+  readonly timeoutMs?: number;
+  readonly timeoutSource?: "profile" | "default" | "default-thinking";
+  /** M3-05b: JSON object mode was requested for this structured call. */
+  readonly jsonMode?: boolean;
   /** Parameters the server safety bounds had to clamp (reported, not silent). */
   readonly clamped?: readonly string[];
 }

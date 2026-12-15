@@ -207,7 +207,8 @@
                   "type": "string",
                   "enum": [
                     "profile",
-                    "default"
+                    "default",
+                    "default-thinking"
                   ]
                 },
                 "temperatureSource": {
@@ -223,6 +224,33 @@
                     "profile",
                     "default"
                   ]
+                },
+                "thinking": {
+                  "type": "boolean",
+                  "description": "M3-05b: the thinking switch actually requested for this call."
+                },
+                "thinkingSource": {
+                  "type": "string",
+                  "enum": [
+                    "profile",
+                    "default"
+                  ]
+                },
+                "timeoutMs": {
+                  "type": "integer",
+                  "minimum": 1000,
+                  "maximum": 600000
+                },
+                "timeoutSource": {
+                  "type": "string",
+                  "enum": [
+                    "profile",
+                    "default",
+                    "default-thinking"
+                  ]
+                },
+                "jsonMode": {
+                  "type": "boolean"
                 },
                 "clamped": {
                   "type": "array",

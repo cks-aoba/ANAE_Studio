@@ -7,7 +7,7 @@
  * saved conversation on the backend, and the panel says "unknown" rather than
  * inventing token counts or reasoning.
  */
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import LiquidGlassTabs, { type LiquidGlassTabOption } from "../fx/glass/LiquidGlassTabs.vue";
 import LiquidActionButton from "../fx/glass/LiquidActionButton.vue";
 import type { MessageKey } from "../i18n/index.ts";
@@ -229,6 +229,119 @@ const draftDiagnostics = computed(() =>
       suggestion?: string;
     } => typeof item === "object" && item !== null,
   ));
+const draftFailure = computed(() => props.agent.draftError.value);
+const draftFailureInfo = computed(() => {
+  const failure = draftFailure.value;
+  if (failure === null) return null;
+  const code = failure.code ?? "";
+  let titleKey: MessageKey = "agent.draftErrorTitle";
+  let hintKey: MessageKey | null = null;
+  if (code === "PLAN_EMPTY_CONTENT" || code === "EMPTY_CONTENT"
+      || code === "EDIT_PLAN_EMPTY_CONTENT") {
+    titleKey = "agent.failureEmptyTitle";
+    hintKey = "agent.failureEmptyHint";
+  } else if (code === "PLAN_INVALID" || code === "EDIT_PLAN_INVALID") {
+    titleKey = "agent.invalidStructureTitle";
+    hintKey = "agent.invalidStructureHint";
+  } else if (code.startsWith("PLAN_JSON") || code.startsWith("PLAN_NOT")
+             || code.startsWith("PLAN_WRONG")
+             || code.startsWith("EDIT_PLAN_JSON")) {
+    titleKey = "agent.failurePlanTitle";
+    hintKey = "agent.failurePlanHint";
+  } else if (code === "READ_TIMEOUT" || code === "CONNECT_TIMEOUT") {
+    titleKey = "agent.failureTimeoutTitle";
+    hintKey = "agent.failureTimeoutHint";
+  } else if (code === "RATE_LIMITED") {
+    titleKey = "agent.failureRateTitle";
+    hintKey = "agent.failureRateHint";
+  } else if (code.startsWith("DRAFT_") || draftDiagnostics.value.length > 0) {
+    titleKey = "agent.failureRepairTitle";
+    hintKey = "agent.failureRepairHint";
+  } else if (code.startsWith("PROVIDER") || code === "INVALID_RESPONSE"
+             || code === "CONTEXT_LENGTH_EXCEEDED") {
+    titleKey = "agent.failureProviderTitle";
+    hintKey = "agent.failureProviderHint";
+  }
+  return {
+    title: props.t(titleKey),
+    hint: hintKey === null ? failure.message : props.t(hintKey),
+    code,
+    stage: failure.stage,
+    detail: failure.detail,
+    message: failure.message,
+  };
+});
+const draftCanRepair = computed(() => {
+  const failure = draftFailure.value;
+  if (failure === null) return false;
+  // Plan/provider failures are retried, not "repaired" from host diagnostics:
+  // the plan stage accepts no operation list, so showing "修正并重新生成" would
+  // promise an action that does not use those diagnostics.
+  if ((failure.code ?? "").startsWith("PLAN_") || failure.code === "EMPTY_CONTENT"
+      || (failure.code ?? "").startsWith("EDIT_PLAN_")) return false;
+  return failure.code === "DRAFT_VALIDATION_FAILED"
+    || failure.code === "DRAFT_REPAIR_BUDGET_EXHAUSTED"
+    || failure.operations.length > 0
+    || failure.diagnostics.some((item) => item["repairable"] === true);
+});
+const draftShowModelSettings = computed(() => {
+  const code = draftFailure.value?.code ?? "";
+  return code.startsWith("PROVIDER") || code === "READ_TIMEOUT"
+    || code === "CONNECT_TIMEOUT" || code === "EMPTY_CONTENT"
+    || code.startsWith("PLAN_") || code === "CONTEXT_LENGTH_EXCEEDED"
+    || code === "INVALID_RESPONSE" || code === "RATE_LIMITED";
+});
+
+async function ensureDraftProgressVisible(): Promise<void> {
+  if (props.activeTab !== "thinking") return;
+  const box = scrollBox.value;
+  if (box === null) return;
+  const card = box.querySelector<HTMLElement>(".draft-progress-card");
+  if (card === null) return;
+  const head = card.querySelector<HTMLElement>(".draft-progress-head");
+  const toolbar = box.querySelector<HTMLElement>(".agent-toolbar-row");
+  const boxRect = box.getBoundingClientRect();
+  const topLimit = boxRect.top + (toolbar?.getBoundingClientRect().height ?? 0) + 4;
+  if (head !== null) {
+    const headRect = head.getBoundingClientRect();
+    if (headRect.top < topLimit) box.scrollTop -= Math.ceil(topLimit - headRect.top + 4);
+  }
+  const cardRect = card.getBoundingClientRect();
+  if (cardRect.bottom > boxRect.bottom - 2) {
+    box.scrollTop += Math.ceil(cardRect.bottom - boxRect.bottom + 4);
+  }
+  nearBottom.value = shouldAutoScroll({
+    scrollTop: box.scrollTop,
+    clientHeight: box.clientHeight,
+    scrollHeight: box.scrollHeight,
+  });
+}
+
+watch(
+  () => props.agent.drafting.value,
+  async (drafting) => {
+    if (drafting) await ensureDraftProgressVisible();
+  },
+  // Scroll once, after the card is in the DOM and before the next paint/frame:
+  // re-scrolling on every stage update would move the cancel button under a
+  // user's cursor and could turn a real click into a miss.
+  { flush: "post" },
+);
+
+// A viewport/zoom change can put the active progress card below the scroll
+// viewport even though it was visible before; keep it (and its cancel button)
+// reachable after a resize.
+function onPanelResize(): void {
+  if (props.agent.drafting.value || props.agent.draftError.value !== null) {
+    void ensureDraftProgressVisible();
+  }
+}
+onMounted(() => {
+  if (typeof window !== "undefined") window.addEventListener("resize", onPanelResize);
+});
+onBeforeUnmount(() => {
+  if (typeof window !== "undefined") window.removeEventListener("resize", onPanelResize);
+});
 function cancelDraft(): void {
   void props.agent.cancelDraftTask();
 }
@@ -374,57 +487,89 @@ function retryHistoryAction(): void {
           </div>
         </div>
 
-        <div v-if="agent.drafting.value" class="draft-progress-card" role="status">
+        <div v-if="agent.drafting.value" class="draft-progress-card" role="status"
+             data-draft-progress>
           <div class="draft-progress-head">
-            <strong>{{ t("agent.draftProgressTitle") }}</strong>
+            <strong class="draft-progress-title">{{ t("agent.draftProgressTitle") }}</strong>
             <span class="draft-elapsed">{{ draftElapsed }}s</span>
-            <button type="button" class="mini-btn stop-run" @click="cancelDraft">
+            <button type="button" class="mini-btn stop-run" data-action="cancel-draft"
+                    @click="cancelDraft">
               {{ t("agent.draftCancel") }}
             </button>
           </div>
+          <p v-if="agent.draftIntent.value" class="draft-current draft-intent">{{ agent.draftIntent.value }}</p>
           <ol class="draft-stages">
             <li v-for="stage in draftStages" :key="stage.id"
                 :class="[`stage-${stage.status}`]"
                 :data-stage="stage.id" :data-status="stage.status">
-              <span>{{ t(draftStageLabels[stage.id]) }}</span>
-              <small v-if="stage.durationMs !== null">{{ stage.durationMs }} ms</small>
-              <small v-for="detail in stage.detail" :key="detail" class="stage-detail">{{ detail }}</small>
+              <span class="stage-mark" aria-hidden="true"></span>
+              <span class="stage-label">{{ t(draftStageLabels[stage.id]) }}</span>
+              <small v-if="stage.durationMs !== null" class="stage-meta">{{ stage.durationMs }} ms</small>
+              <span v-if="stage.detail.length > 0" class="stage-detail">
+                {{ stage.detail.join(" · ") }}
+              </span>
             </li>
           </ol>
+          <p v-if="soundPlan && !soundPlanRestored" class="draft-current">{{ soundPlan.layers.map(layer => layer.name).join(' · ') }}</p>
           <p v-if="draftStageDetail > 0" class="draft-current">
             {{ t("agent.draftStageFailedHint") }}
           </p>
-          <p class="draft-current">
+          <p class="draft-current" data-draft-current>
             {{ agent.draftTaskLabel.value || t("agent.draftGenerating") }}
           </p>
         </div>
 
-        <div v-if="agent.draftError.value" class="draft-error-card" role="alert">
-          <strong>{{ t("agent.draftErrorTitle") }}</strong>
-          <p>{{ agent.draftError.value.message }}</p>
-          <ul v-if="draftDiagnostics.length > 0" class="draft-diagnostics">
-            <li v-for="(diagnostic, index) in draftDiagnostics" :key="index">
-              <div class="diag-target">
-                <span v-if="diagnostic.nodeId">{{ t("agent.draftNode") }} {{ diagnostic.nodeId }}</span>
-                <span v-if="diagnostic.parameterId"> · {{ diagnostic.parameterId }}</span>
-                <span v-if="diagnostic.value !== undefined && diagnostic.value !== null">
-                  = {{ diagnostic.value }}
-                </span>
-                <span v-if="diagnostic.allowedRange">
-                  （允许 {{ diagnostic.allowedRange.minimum }}–{{ diagnostic.allowedRange.maximum }}
-                  {{ diagnostic.unit || "" }}）
-                </span>
+        <div v-if="draftFailureInfo" class="draft-error-card" role="alert"
+             data-draft-error :data-error-code="draftFailureInfo.code"
+             :data-error-stage="draftFailureInfo.stage ?? ''">
+          <strong>{{ draftFailureInfo.title }}</strong>
+          <p class="draft-error-hint">{{ draftFailureInfo.hint }}</p>
+          <div class="draft-error-actions">
+            <button type="button" class="mini-btn primary" :disabled="agent.drafting.value"
+                    data-action="retry-draft" @click="regenerateDraft">
+              {{ draftCanRepair ? t("agent.draftRegenerate") : t("agent.draftRetry") }}
+            </button>
+            <button v-if="draftShowModelSettings" type="button" class="mini-btn"
+                    data-action="open-model-settings" @click="openModelTab">
+              {{ t("agent.draftOpenModelSettings") }}
+            </button>
+          </div>
+          <details class="draft-error-details" data-draft-error-details>
+            <summary>{{ t("agent.draftDetails") }}</summary>
+            <p class="draft-error-message">{{ draftFailureInfo.message }}</p>
+            <dl class="draft-error-meta">
+              <div v-if="draftFailureInfo.code">
+                <dt>{{ t("agent.draftFailureCode") }}</dt>
+                <dd><code>{{ draftFailureInfo.code }}</code></dd>
               </div>
-              <div>{{ diagnostic.message }}</div>
-              <div v-if="diagnostic.suggestion" class="diag-suggestion">
-                {{ t("agent.draftSuggestion") }}{{ diagnostic.suggestion }}
+              <div v-if="draftFailureInfo.stage">
+                <dt>{{ t("agent.draftFailureStage") }}</dt>
+                <dd>{{ draftFailureInfo.stage }}</dd>
               </div>
-            </li>
-          </ul>
-          <button type="button" class="mini-btn primary" :disabled="agent.drafting.value"
-                  @click="regenerateDraft">
-            {{ t("agent.draftRegenerate") }}
-          </button>
+            </dl>
+            <p v-if="draftFailureInfo.detail" class="draft-error-detail">
+              {{ draftFailureInfo.detail }}
+            </p>
+            <ul v-if="draftDiagnostics.length > 0" class="draft-diagnostics">
+              <li v-for="(diagnostic, index) in draftDiagnostics" :key="index">
+                <div class="diag-target">
+                  <span v-if="diagnostic.nodeId">{{ t("agent.draftNode") }} {{ diagnostic.nodeId }}</span>
+                  <span v-if="diagnostic.parameterId"> · {{ diagnostic.parameterId }}</span>
+                  <span v-if="diagnostic.value !== undefined && diagnostic.value !== null">
+                    = {{ diagnostic.value }}
+                  </span>
+                  <span v-if="diagnostic.allowedRange">
+                    （允许 {{ diagnostic.allowedRange.minimum }}–{{ diagnostic.allowedRange.maximum }}
+                    {{ diagnostic.unit || "" }}）
+                  </span>
+                </div>
+                <div>{{ diagnostic.message }}</div>
+                <div v-if="diagnostic.suggestion" class="diag-suggestion">
+                  {{ t("agent.draftSuggestion") }}{{ diagnostic.suggestion }}
+                </div>
+              </li>
+            </ul>
+          </details>
         </div>
 
         <div v-if="soundPlan" class="plan-wrap" data-sound-plan-wrap>
@@ -541,7 +686,7 @@ function retryHistoryAction(): void {
 
         <div v-if="!working && errorText" class="error-banner" role="alert">{{ errorText }}</div>
 
-        <div v-if="!working && turns.length === 0 && mode !== 'manual'" class="agent-empty">
+        <div v-if="!working && !agent.routing.value && !agent.drafting.value && !agent.draftError.value && !agent.soundDraft.value && !clarification && turns.length === 0 && mode !== 'manual'" class="agent-empty">
           <span class="empty-orb" aria-hidden="true"></span>
           <strong>{{ t("agent.emptyTitle") }}</strong>
           <p>{{ t("agent.emptyHint") }}</p>
@@ -1031,23 +1176,131 @@ function retryHistoryAction(): void {
 }
 
 .draft-error-card { border-color: color-mix(in srgb, var(--anae-accent-danger) 45%, transparent); }
-.draft-progress-head { display: flex; align-items: center; gap: 8px; }
-.draft-elapsed { margin-inline-start: auto; font-family: var(--anae-font-mono); font-size: 10px; color: var(--anae-text-muted); }
-.draft-stages { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0; padding: 0; font-size: 9.5px; color: var(--anae-text-muted); }
-.draft-stages li { display: inline-flex; align-items: baseline; gap: 4px; }
-.draft-stages li::before { content: "○ "; }
+.draft-progress-card {
+  /* The panel is a column flex container; keep the card at its content height.
+     (overflow:hidden on a flex item also zeroes its automatic minimum size,
+     which previously let the stage list be clipped into a 25px strip.) */
+  flex: 0 0 auto;
+  min-width: 0;
+  scroll-margin-top: 40px;
+}
+.draft-progress-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.draft-progress-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.draft-elapsed {
+  justify-self: end;
+  font-family: var(--anae-font-mono);
+  font-size: 10px;
+  color: var(--anae-text-muted);
+  white-space: nowrap;
+}
+.draft-progress-head .stop-run { margin-inline-start: 0; white-space: nowrap; }
+.draft-stages {
+  list-style: none;
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  font-size: 10.5px;
+  color: var(--anae-text-secondary);
+  min-width: 0;
+}
+.draft-stages li {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  column-gap: 7px;
+  row-gap: 2px;
+  align-items: start;
+  min-width: 0;
+}
+.stage-mark {
+  width: 7px;
+  height: 7px;
+  margin-top: 3px;
+  border-radius: 50%;
+  border: 1px solid var(--anae-text-muted);
+  background: transparent;
+}
 .draft-stages li.stage-active { color: var(--anae-accent-primary); font-weight: 600; }
-.draft-stages li.stage-active::before { content: "◐ "; }
-.draft-stages li.stage-done { color: var(--anae-accent-play); }
-.draft-stages li.stage-done::before { content: "● "; }
+.draft-stages li.stage-active .stage-mark {
+  border-color: var(--anae-accent-primary);
+  background: var(--anae-accent-primary);
+  box-shadow: 0 0 6px var(--anae-accent-primary);
+}
+.draft-stages li.stage-done { color: var(--anae-text-secondary); }
+.draft-stages li.stage-done .stage-mark {
+  border-color: var(--anae-accent-play);
+  background: var(--anae-accent-play);
+}
 .draft-stages li.stage-failed { color: var(--anae-accent-danger); }
-.draft-stages li.stage-failed::before { content: "✕ "; }
+.draft-stages li.stage-failed .stage-mark {
+  border-color: var(--anae-accent-danger);
+  background: var(--anae-accent-danger);
+}
 .draft-stages li.stage-skipped { opacity: 0.6; }
-.draft-stages li small { color: var(--anae-text-muted); font-size: 9px; }
-.draft-stages .stage-detail { flex-basis: 100%; }
-.draft-current { margin: 0; font-size: 10px; color: var(--anae-text-secondary); }
+.stage-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  line-height: 1.4;
+}
+.stage-meta {
+  justify-self: end;
+  white-space: nowrap;
+  font-family: var(--anae-font-mono);
+  font-size: 9.5px;
+  color: var(--anae-text-muted);
+  line-height: 1.5;
+}
+.draft-stages .stage-detail {
+  grid-column: 2 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: var(--anae-text-muted);
+}
+.draft-intent { max-height: 3.2em; overflow: auto; line-height: 1.5; }
+.draft-current { margin: 0; font-size: 10px; color: var(--anae-text-secondary); overflow-wrap: anywhere; }
 .draft-error-card > p { margin: 0; font-size: 10.5px; line-height: 1.5; color: var(--anae-text-secondary); }
-.draft-diagnostics { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; }
+.draft-error-hint { color: var(--anae-text-secondary); }
+.draft-error-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.draft-error-details {
+  border-top: 1px dashed var(--anae-glass-pill-border);
+  padding-top: 5px;
+  font-size: 10px;
+  color: var(--anae-text-muted);
+}
+.draft-error-details > summary {
+  cursor: pointer;
+  color: var(--anae-text-secondary);
+  font-size: 10px;
+}
+.draft-error-message { overflow-wrap: anywhere; }
+.draft-error-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 4px 0;
+}
+.draft-error-meta > div { display: inline-flex; gap: 4px; align-items: baseline; }
+.draft-error-meta dt { opacity: 0.75; }
+.draft-error-meta dd { margin: 0; }
+.draft-error-detail {
+  font-family: var(--anae-font-mono);
+  font-size: 9px;
+  overflow-wrap: anywhere;
+  opacity: 0.85;
+}
+.draft-diagnostics { margin: 4px 0 0; padding: 0; list-style: none; display: grid; gap: 5px; }
 .draft-diagnostics li { font-size: 10px; line-height: 1.45; padding: 5px 6px; border-radius: var(--anae-radius-sm); background: rgba(255, 69, 58, 0.06); }
 .diag-target { color: var(--anae-text-primary); font-weight: 600; overflow-wrap: anywhere; }
 .diag-suggestion { color: var(--anae-text-muted); }

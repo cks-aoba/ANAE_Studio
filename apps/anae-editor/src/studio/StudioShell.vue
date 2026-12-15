@@ -425,7 +425,7 @@ function onLanguageSelect(itemId: string): void {
 
 /* ── Agent Chat Wiring (real model runs; the aura follows real events) ── */
 const agentButtonStatus = computed<ActionButtonStatus>(() => {
-  if (agent.working.value) return "pending";
+  if (agent.working.value || agent.routing.value || agent.drafting.value) return "pending";
   return "idle";
 });
 const auraOrigin = ref<AuraOrigin | null>(null);
@@ -447,7 +447,7 @@ function triggerAgentFxPreview(payload?: {
 }): void {
   // A click while a run is active must not start a second request; stopping is
   // the explicit control in the progress card.
-  if (agent.working.value) return;
+  if (agent.working.value || agent.routing.value || agent.drafting.value) return;
   const attachments = payload?.attachments ? [...payload.attachments] : [];
   const trimmedPrompt = payload?.prompt?.trim() ?? "";
   const text =

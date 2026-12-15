@@ -40,6 +40,129 @@ EDIT_PLAN_END = "END_ANAE_EDIT_PLAN"
 EDIT_CONTEXT_BEGIN = "BEGIN_ANAE_EDIT_CONTEXT"
 EDIT_CONTEXT_END = "END_ANAE_EDIT_CONTEXT"
 
+#: M3-05b: the exact model-facing field guide. Real providers otherwise invent
+#: plausible sounding keys (``id``/``type``/``params``/``amplitudeEnvelope``),
+#: which the host must reject. Host-only fields are deliberately absent.
+PLAN_MODEL_SCHEMA = """SoundPlan 最小字段表（只能使用这些字段名；不适用就省略，禁止自创字段）：
+顶层：schemaVersion, intent, targets, layers, sharedNodes, connections, output,
+      timeline?, controls?, procedural?
+intent：summary, designType("oneshot"|"procedural"), durationSeconds, sources[],
+        material, physicalBehavior, useCase, style, spatial,
+        constraints[{kind:"hard"|"soft", text, source:"user"|"model"}],
+        assumptions[{field, value, reason}]
+targets：fundamentalHz, pitchMotion("steady"|"rising"|"falling"|"oscillating"|"random"),
+         pitchRangeSemitones, spectrum{lowHz, highHz}, noiseRatio, inharmonicity,
+         attackMs, decayMs, sustainMs, releaseMs, peakDbfs, distanceMeters,
+         space{kind:"dry"|"room"|"hall"|"outdoor"|"custom", wetRatio},
+         randomness{kind, seed, timingJitterMs, levelJitterDb, pitchJitterSemitones}。kind 仅 none 或 seeded，seeded 需给整数 seed（0–2147483647），无需求省略 randomness。
+layer：layerId（^[a-z][a-z0-9-]{1,31}$，唯一）, name, role, designNote, sourceType,
+       pitch{fundamentalHz, motion, rangeSemitones}, timbre,
+       spectrumHz{lowHz, highHz},
+       transientMs{attackMs, decayMs, sustainMs, releaseMs},
+       amplitude{peakDbfs, envelope}, time{startSeconds, durationSeconds, loop},
+       relations[{layerId, kind:"feeds"|"layers"|"modulates"|"decorates"|"shares-bus"}]
+       —— layerId 必须是本计划 layers 中声明的**其他**逻辑声层；不能引用自己，
+          也不能引用 sharedNodes/nodes 的 id（例如 mix）
+       candidateModules["moduleId@version"], nodes[], sharedNodeIds[]
+node：nodeId, moduleId, moduleVersion, parameters{参数id:数值}, envelopes{参数id:[{timeSeconds,value}]}
+nodeId 必须是**新增**节点 id，不能与当前工程已有节点 id 重复；已有节点只可复用/修改，不能再次 node.add。
+sharedNodes：nodeId, moduleId, moduleVersion, parameters{...}
+connections：connectionId, from{nodeId,portId}, to{nodeId,portId}
+output：nodeId, portId
+timeline：stageId, label, startSeconds, endSeconds, layerIds[]
+controls：controlId, label, kind, unit, minimum, maximum, default, smoothingMs,
+          mappingText, affectsLayerIds[]
+procedural 仅用于明确要求交互的声音。按需提供，未使用的集合直接省略：
+continuous 布尔值，previewSeconds 数值。以下数组元素的字段严格限定：
+previewConditions: [{"controlId":"speed","value":0.5}]，引用 controls 已声明的 controlId，value 必须为范围内数值，不是场景描述。
+states: [{"stateId":"idle","label":"待机"},{"stateId":"running","label":"运转"}]
+transitions: [{"from":"idle","to":"running","seconds":0.4}]，from/to 引用 states 的 stateId，seconds 为 0–60 秒。不要 transitionId、fromStateId、toStateId、label。
+events: [{"eventId":"start","label":"开始"}]。不要复制示例的目标或凭空引入控制量。
+禁止出现：id、type、params、description、implementation、amplitudeEnvelope、pitchRange、
+spectrumRegion、timeBehavior、transientCharacter、validationChecklist、controlMappingNotes、
+planId、planRevision、createdAt、status、project、draftId、appliedRevision、model、mapping、
+support、supportReason。宿主会直接拒绝契约外字段。
+数值与枚举约束（超出即被宿主拒绝）：
+- pitch.fundamentalHz / targets.fundamentalHz ∈ [20, 8000] Hz；
+- pitch.rangeSemitones / targets.pitchRangeSemitones ∈ [0, 48] semitone（不能为负数）；
+- pitch.motion / targets.pitchMotion ∈ steady|rising|falling|oscillating|random；
+- spectrumHz → lowHz < highHz，均 ∈ [20, 20000] Hz；
+- transientMs / targets 的 attackMs/decayMs/sustainMs/releaseMs ∈ [0, 30000] ms；
+- amplitude.peakDbfs / targets.peakDbfs ∈ [-60, 0] dBFS；
+- amplitude.envelope ∈ percussive|sustained|swell|gate|custom；
+- noiseRatio / inharmonicity / space.wetRatio ∈ [0, 1]；
+- intent.assumptions[].value 必须是字符串（数字也写成 "0.6" 这样的字符串）；
+- time.startSeconds ≥ 0，time.durationSeconds > 0，duration 不超过 intent.durationSeconds；
+- 没有音高的噪声/瞬态层可以**整个省略** pitch；不要写 fundamentalHz=0 或负数。
+- node.parameters 只能用目录中该模块参数的真实 id、类型和范围；写每个数值前先对照目录的
+  minimum/maximum，超出范围会被宿主拒绝并消耗一次修正机会（例如目录 maximum=2000 就不能写 2400）；
+  envelopes 仅用于 automatable=true 的参数。
+各字段尽量简短：designNote ≤200 字，不要为每个字段堆叠解释；只写与这个需求相关的 targets。"""
+
+PLAN_SCHEMA_EXAMPLE = """合法形状示例（oneshot；可省略可选字段，但字段名必须一致）：
+{"schemaVersion":"1.0",
+ "intent":{"summary":"清脆金属碰撞","designType":"oneshot","durationSeconds":1.2},
+ "targets":{"fundamentalHz":420,"pitchMotion":"falling","noiseRatio":0.35,
+            "attackMs":1,"decayMs":700,"peakDbfs":-8,
+            "space":{"kind":"room","wetRatio":0.12}},
+ "layers":[
+   {"layerId":"impact","name":"撞击瞬态","role":"宽带噪声激励","designNote":"极短噪声冲击",
+    "sourceType":"noise burst","pitch":{"fundamentalHz":800,"motion":"steady","rangeSemitones":0},
+    "timbre":"清脆","spectrumHz":{"lowHz":200,"highHz":12000},
+    "transientMs":{"attackMs":1,"decayMs":20},"amplitude":{"peakDbfs":-4,"envelope":"percussive"},
+    "time":{"startSeconds":0,"durationSeconds":0.12,"loop":false},
+    "candidateModules":["anae.noise-burst@0.1.0"],
+    "nodes":[{"nodeId":"burst","moduleId":"anae.noise-burst","moduleVersion":"0.1.0",
+              "parameters":{"duration":0.01}}]},
+   {"layerId":"metal","name":"金属共振","role":"非谐波模态共鸣","designNote":"逐渐衰减的金属泛音",
+    "sourceType":"modal resonance","pitch":{"fundamentalHz":1900,"motion":"falling","rangeSemitones":0},
+    "timbre":"明亮金属","spectrumHz":{"lowHz":800,"highHz":10000},
+    "transientMs":{"attackMs":1,"decayMs":600},"amplitude":{"peakDbfs":-10,"envelope":"percussive"},
+    "time":{"startSeconds":0,"durationSeconds":1.2,"loop":false},
+    "relations":[{"layerId":"impact","kind":"feeds"}],"candidateModules":["anae.modal-resonator@0.1.0"],
+    "nodes":[{"nodeId":"metal-high","moduleId":"anae.modal-resonator","moduleVersion":"0.1.0",
+              "parameters":{"frequency":1900,"decay":0.6,"gain":0.45}}],"sharedNodeIds":["mix"]}],
+ "sharedNodes":[{"nodeId":"mix","moduleId":"anae.mixer","moduleVersion":"0.1.0","parameters":{"inputs":2}}],
+ "connections":[
+   {"connectionId":"wire-burst-metal","from":{"nodeId":"burst","portId":"audioOut"},"to":{"nodeId":"metal-high","portId":"audioIn"}},
+   {"connectionId":"wire-metal-mix","from":{"nodeId":"metal-high","portId":"audioOut"},"to":{"nodeId":"mix","portId":"in1"}}],
+ "output":{"nodeId":"mix","portId":"audioOut"}}"""
+
+EDIT_PLAN_MODEL_SCHEMA = """SoundEditPlan 允许字段（禁止自创）：
+顶层：schemaVersion="1.0", intent, clarification?, targets, preserve,
+      sharedImpact?, expectedChanges?, constraints?, assumptions?
+intent：summary, editType("parameter"|"envelope"|"structure"|"clarify")
+clarification：needed, question, candidates[{kind:"layer"|"node"|"parameter", id, label, reason}]
+targets：layers[{layerId, nodeIds?, reason?}], nodes[{nodeId, reason?}],
+  parameters[{nodeId, parameterId, change:"higher"|"lower"|"set", expectedValue?, reason?}],
+  envelopes[{nodeId, parameterId, expectedPoints[{timeSeconds,value}], reason?}],
+  newNodes[{nodeId, moduleId, moduleVersion, layerId, purpose}],
+  removeNodes[{nodeId, reason?}],
+  newConnections[{connectionId, from{nodeId,portId}, to{nodeId,portId}, reason?}],
+  removeConnections[{connectionId, reason?}], output{nodeId,portId}
+preserve：layers[{layerId, nodeIds?, reason}], nodes[{nodeId, reason}],
+  parameters[{nodeId, parameterId, reason}], connections[{connectionId, reason}]
+  —— preserve.layers 只能写**逻辑声层** layerId（计划中的 impact/metal-high 等），
+     不能写工程 layer id（如 main）；不要把 targets 里的节点/参数同时写进 preserve。
+sharedImpact：[{nodeId, effect:"additive"|"modifies", affectsLayerIds[], reason}]
+  只要被修改/删除的节点位于其他声层节点到输出的路径上（即使它不是共享混音/效果节点），
+  就必须声明；affectsLayerIds 按下方「共享影响提示」填写。宿主会强制核对。
+expectedChanges：[{target:"...", before:旧值|null, after:新值|null, reason:"..."}]
+  —— 必须是对象数组，不能写成字符串数组；target 必填（例如 "res-low.decay"）；
+  before/after 只能是数字、字符串、数组或 null。
+constraints：{hard:[...], soft:[...]}
+assumptions：[{field, value, reason}]；value 必须是字符串（数字写成 "0.6" 这样的字符串）
+禁止 editId、editRevision、createdAt、status、appliedRevision、model、scopeCheck、planMapping。"""
+
+EDIT_PLAN_SCHEMA_EXAMPLE = """合法形状示例（仅示意字段形状，按真实目标填写）：
+{"schemaVersion":"1.0",
+ "intent":{"summary":"延长金属共鸣尾音","editType":"parameter"},
+ "targets":{"parameters":[
+   {"nodeId":"res-low","parameterId":"decay","change":"set","expectedValue":1.1,"reason":"延长低频模态衰减"}]},
+ "preserve":{"nodes":[{"nodeId":"burst-src","reason":"保留撞击瞬态"}],"layers":[]},
+ "sharedImpact":[],
+ "expectedChanges":[{"target":"res-low.decay","before":0.7,"after":1.1,"reason":"延长共鸣尾音"}]}"""
+
 # ---------------------------------------------------------------------------
 # Skill text. Versioned with the contract; M3-04 · skill v1.
 # ---------------------------------------------------------------------------
@@ -57,7 +180,8 @@ PLAN_SKILL = """ANAE-TASK:sound-plan
 1. 先判断设计类型：
    - "oneshot"：一次性音效，有明确时长与收尾（碰撞、点击、提示音、固定时长环境片段）。
    - "procedural"：程序化动态资产，需要持续运行并受外部参数驱动（脚步、引擎、天气）。
-   用户明确指定时按用户说的；没说就按需求本身判断，不要要求用户选模式。
+   只有明确要求运行时交互、外部参数/事件驱动或程序化资产才选 procedural。描述物体正在运行、持续声、周期变化或多个声源，本身不代表外部控制。默认 oneshot，选一个能听清各层的有限片段，用包络和时间变化表现运动，省略 controls 和 procedural。不要要求用户选模式。
+   用户点名的各个声源应分别建层，每层都要有真实激励和到输出的音频通路；按实际时长设计，避免只有起始瞬态后全程静音。
 2. 再拆逻辑声层。声层是设计概念，不等于工程图层，也不要求一层对应一个工程 layer。
    常见拆法是「激励 / 共振体 / 细节 / 空间与尾巴」，但**必须按这个声音本身的物理
    与感知结构决定**，不要套模板，不要固定层数。简单声音一层就够。
@@ -124,6 +248,15 @@ GENERATION_SKILL = """ANAE-TASK:sound-program
 7. 如果计划里要求的某一部分确实无法用现有模块表达，不要发明模块：跳过它，并在
    summary 里说明跳过了什么。
 8. 如果给出「上一版校验诊断」，逐条修正后重新输出完整 operations。
+9. 图工程的 layer 与计划的逻辑声层是两个概念：`node.add.node.layerId` 必须使用
+   当前工程真实存在的工程 layer id（见当前工程摘要的 layers，通常为 "main"），
+   **不得**使用计划的 layerId（如 impact-transient / metal-high）。计划逻辑声层
+   只用于设计说明与映射核对，不存在于 SoundGraph 的 layers 中。
+10. 优先直接使用「计划投影操作」中宿主已经算好的 layerId 与参数，不要重新解释计划结构。
+11. 当前工程已有节点 id（见当前工程摘要/现有节点列表，例如 sine-1）**禁止**再写 node.add；
+    修改已有节点用 parameter.set / envelope.set，新增节点必须使用不冲突的唯一 id。
+    如果计划投影里包含与现有节点冲突的 node.add，不要照抄——改为 parameter.set 或跳过
+    重复节点并在 summary 说明。
 """
 
 EDIT_PLAN_SKILL = """ANAE-TASK:sound-edit-plan
@@ -139,6 +272,8 @@ EDIT_PLAN_SKILL = """ANAE-TASK:sound-edit-plan
    不能改工程层、不能改时间线事件、不能改锁定内容。
 4. 只使用宿主提供的真实模块目录与当前工程中真实存在的节点、参数、端口。
 5. 用户明确说「保留 / 不要动 / 其他不变」的对象写进 preserve；你自己推断的写进 assumptions。
+   preserve 只列本轮**不修改**的对象：不要把 targets 里的节点/参数同时列进去；
+   preserve.layers 用逻辑声层 id（如 impact、metal-high），不要用工程层 id（main）。
 
 二、怎么定位目标
 1. 优先用「当前已应用的声音计划（SoundPlan）」的逻辑声层与它的映射定位；
@@ -152,6 +287,11 @@ EDIT_PLAN_SKILL = """ANAE-TASK:sound-edit-plan
 1. 如果修改的节点/连线会影响其他声层（共享混音、共享效果、共享输出、共享包络，
    或新增输入接到已有节点），必须写进 sharedImpact：nodeId、effect（additive 表示只增加
    输入/容量、不改变已有输入的路由；modifies 表示会改变已有信号）、affectsLayerIds、reason。
+   判断标准按**当前工程真实连线**：被修改/删除的节点只要位于**其他声层节点到输出的路径**上，
+   就是跨声层影响，即使它本身不是共享混音/效果节点（例如上游激励层到输出会经过的共鸣器）。
+   务必对照用户消息中的「共享影响提示」；提示列出的节点被修改时，逐条写入 sharedImpact，
+   affectsLayerIds 照提示的声层列表填写。用户说「保留某层」只意味着不改该层自己的节点，
+   并不自动豁免其路径上被修改节点的声明义务。
 2. 若用户要求保留的声层会受到修改影响，不要试图绕过：改用只属于目标声层的节点，
    或输出 clarify 说明影响与可选方案。
 
@@ -214,15 +354,53 @@ class PlanningError(Exception):
     """A planning-stage failure with a public code."""
 
     def __init__(self, code: str, message: str,
-                 diagnostics: Optional[List[dict]] = None) -> None:
+                 diagnostics: Optional[List[dict]] = None,
+                 detail: Optional[str] = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.diagnostics = diagnostics or []
+        #: Short sanitized technical fact (lengths, finish reason, parse error).
+        self.detail = detail
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"code": self.code, "message": self.message,
-                "diagnostics": self.diagnostics, "retryable": False}
+        payload = {"code": self.code, "message": self.message,
+                   "diagnostics": self.diagnostics, "retryable": False}
+        if self.detail:
+            payload["detail"] = self.detail
+        return payload
+
+
+def _catalog_limit_text(catalog: Sequence[Mapping[str, Any]]) -> str:
+    """Compact parameter ranges derived from the real catalog (M3-05b).
+
+    The full catalog above carries the same numbers, but a short digest next to
+    the field guide makes the host's valid range obvious for every module the
+    model is likely to choose.
+    """
+
+    lines: List[str] = []
+    for entry in catalog:
+        if not isinstance(entry, Mapping):
+            continue
+        parameters = [param for param in entry.get("parameters") or []
+                      if isinstance(param, Mapping)]
+        if not parameters:
+            continue
+        parts = []
+        for param in parameters[:8]:
+            minimum = param.get("minimum")
+            maximum = param.get("maximum")
+            unit = str(param.get("unit") or "")
+            if minimum is None or maximum is None:
+                continue
+            parts.append(f"{param.get('id')} {minimum}–{maximum}{(' ' + unit) if unit else ''}")
+        if parts:
+            lines.append(f"- {entry.get('id')}: " + ", ".join(parts))
+    if not lines:
+        return ""
+    return "目录参数范围摘要（node.parameters 必须落在这些范围内，完整字段见上方目录）：\n" \
+        + "\n".join(lines[:16])
 
 
 def _catalog_text(catalog: Sequence[Mapping[str, Any]]) -> str:
@@ -268,6 +446,99 @@ def _support_text() -> str:
     return "\n".join(lines)
 
 
+def shared_impact_requirements(
+        graph: Mapping[str, Any],
+        applied_plan: Optional[Mapping[str, Any]]) -> Dict[str, List[str]]:
+    """Host-computed ``nodeId -> affected logical layers`` for shared paths.
+
+    Matches the edit-scope rule: a node is shared when it sits on the output
+    path of nodes owned by more than one logical layer in the applied plan.
+    """
+
+    if not isinstance(applied_plan, Mapping):
+        return {}
+    layer_nodes: Dict[str, List[str]] = {}
+    mapping = applied_plan.get("mapping")
+    if isinstance(mapping, Mapping):
+        for layer in mapping.get("layers") or []:
+            if isinstance(layer, Mapping) and isinstance(layer.get("layerId"), str):
+                layer_nodes[str(layer["layerId"])] = [
+                    str(item) for item in layer.get("nodeIds") or []
+                    if isinstance(item, str)]
+    if not layer_nodes:
+        for layer in applied_plan.get("layers") or []:
+            if not isinstance(layer, Mapping) or not isinstance(layer.get("layerId"), str):
+                continue
+            layer_nodes[str(layer["layerId"])] = [
+                str(node.get("nodeId")) for node in layer.get("nodes") or []
+                if isinstance(node, Mapping) and isinstance(node.get("nodeId"), str)]
+    if not layer_nodes:
+        return {}
+    nodes = {str(node.get("id")) for node in graph.get("nodes") or []
+             if isinstance(node, Mapping) and node.get("id") is not None}
+    forward: Dict[str, List[str]] = {}
+    for connection in graph.get("connections") or []:
+        if not isinstance(connection, Mapping):
+            continue
+        source = str((connection.get("from") or {}).get("nodeId") or "")
+        sink = str((connection.get("to") or {}).get("nodeId") or "")
+        if source and sink:
+            forward.setdefault(source, []).append(sink)
+    output = graph.get("output")
+    output_node = str(output.get("nodeId")) if isinstance(output, Mapping) else ""
+
+    def downstream(start: str) -> set:
+        seen: set = set()
+        stack = [start]
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.extend(forward.get(current, []))
+        return seen
+
+    on_paths: Dict[str, set] = {}
+    for layer_id, owned in layer_nodes.items():
+        for start in owned:
+            if start not in nodes:
+                continue
+            reached = downstream(start)
+            if output_node and output_node not in reached:
+                continue
+            # Any node that can sit on this layer's route to the output counts;
+            # not only the first shortest path (two resonators in parallel make
+            # a shortest-path-only check miss the second branch).
+            for node_id in reached:
+                on_paths.setdefault(node_id, set()).add(layer_id)
+    return {node_id: sorted(layers) for node_id, layers in on_paths.items()
+            if len(layers) > 1 and node_id in nodes}
+
+
+def _shared_impact_hint(graph: Mapping[str, Any],
+                         applied_plan: Optional[Mapping[str, Any]]) -> str:
+    """Host-computed list of nodes that sit on more than one layer's audio path."""
+
+    requirements = shared_impact_requirements(graph, applied_plan)
+    if not requirements:
+        if not isinstance(applied_plan, Mapping):
+            return "（当前没有已应用计划映射；修改前请按当前工程连线判断跨声层影响）"
+        return ("（宿主未检测到跨声层共享路径节点；若修改共享混音/效果/输出或新增输入，"
+                "仍须在 sharedImpact 声明）")
+    lines = []
+    for node_id in sorted(requirements):
+        layers = requirements[node_id]
+        entry = {"nodeId": node_id, "effect": "modifies",
+                 "affectsLayerIds": layers,
+                 "reason": "修改该节点会改变相关声层到输出的路径"}
+        lines.append(
+            f"- {node_id}: 位于声层 {', '.join(layers)} 的输出路径上；"
+            f"修改/删除它必须写 sharedImpact，例如 "
+            f"{json.dumps(entry, ensure_ascii=False)}")
+    return ("共享影响提示（宿主按当前工程与已应用计划计算；修改下列任一节点都必须在 "
+            "sharedImpact 中声明，并如实填写 affectsLayerIds）：\n" + "\n".join(lines))
+
+
 def build_plan_prompt(instruction: str,
                       catalog: Sequence[Mapping[str, Any]],
                       graph: Mapping[str, Any], *,
@@ -309,8 +580,93 @@ def build_plan_prompt(instruction: str,
             f"当前工程（紧凑视图，不要删除或改写既有节点）：\n{project_text}\n\n"
             f"可用模块目录（唯一允许的来源，id@version 必须精确匹配）：\n"
             f"{CATALOG_BEGIN}\n{_catalog_text(catalog)}\n{CATALOG_END}\n\n"
-            "请按 skill 只输出 {\"summary\": ..., \"plan\": ...} 这一个 JSON 对象。")},
+            f"{PLAN_MODEL_SCHEMA}\n\n{PLAN_SCHEMA_EXAMPLE}\n\n"
+            f"{_catalog_limit_text(catalog)}\n\n"
+            "请按 skill 与上方字段表只输出 {\"summary\": ..., \"plan\": ...} 一个 JSON 对象；"
+            "不要 Markdown、不要解释。")},
     ]
+
+
+def build_plan_repair_prompt(original_prompt: Sequence[Mapping[str, Any]],
+                              bad_content: str, *, reason: str,
+                              diagnostics: Optional[Sequence[Mapping[str, Any]]] = None
+                              ) -> List[dict]:
+    """One bounded correction attempt after an unusable plan reply.
+
+    The model sees its own previous reply (public plan text, truncated if huge)
+    and the host's exact complaint. It must return a complete corrected JSON
+    object using only the field guide; the host still validates every byte.
+    """
+
+    messages = [dict(message) for message in original_prompt
+                if isinstance(message, Mapping)]
+    clipped = bad_content if isinstance(bad_content, str) else ""
+    if len(clipped) > 12_000:
+        clipped = clipped[:12_000]
+    messages.append({"role": "assistant", "content": clipped})
+    lines = [
+        "你上一次的输出无法被宿主接受。",
+        f"原因：{reason.strip()[:500]}",
+        "不要改变用户需求与当前工程事实；只输出修正后的**完整** JSON 对象，",
+        "从 { 开始到 } 结束，不要解释、不要 Markdown、不要省略必要字段。",
+        "严格只使用本轮用户消息末尾的字段表；任何契约外字段都会被拒绝。",
+        "如果上一次输出被输出长度截断，请把计划写紧凑：每层 designNote ≤120 字，",
+        "只保留与声音相关的 targets 字段，不要重复长解释。",
+        "特别注意：layers[].relations[].layerId 只能引用本计划 layers 中声明的其他逻辑声层；",
+        "不能引用自己，也不能引用共享节点/普通节点的 id（例如 mix）。共享节点只放在 ",
+        "sharedNodes/sharedNodeIds，不要写进 relations。",
+    ]
+    if diagnostics:
+        lines.append("宿主校验发现（逐条修正）：")
+        for item in list(diagnostics)[:12]:
+            if not isinstance(item, Mapping):
+                continue
+            lines.append(f"- {item.get('path') or '$'}: {item.get('message') or ''}"
+                         f" {item.get('suggestion') or ''}".rstrip())
+    lines.append("现在只输出修正后的 {\"summary\": ..., \"plan\": ...} JSON。")
+    messages.append({"role": "user", "content": "\n".join(lines)})
+    return messages
+
+
+def build_edit_plan_repair_prompt(original_prompt: Sequence[Mapping[str, Any]],
+                                  bad_content: str, *, reason: str,
+                                  diagnostics: Optional[Sequence[Mapping[str, Any]]] = None
+                                  ) -> List[dict]:
+    """One bounded correction attempt after an unusable SoundEditPlan reply.
+
+    The host still parses and validates the corrected body. Errors that name a
+    concrete field path are passed back verbatim; no operation or plan field is
+    accepted without re-validation.
+    """
+
+    messages = [dict(message) for message in original_prompt
+                if isinstance(message, Mapping)]
+    clipped = bad_content if isinstance(bad_content, str) else ""
+    if len(clipped) > 12_000:
+        clipped = clipped[:12_000]
+    messages.append({"role": "assistant", "content": clipped})
+    lines = [
+        "你上一次输出的局部编辑计划无法被宿主接受。",
+        f"原因：{reason.strip()[:500]}",
+        "不要改变用户需求与当前工程事实；只输出修正后的**完整** JSON 对象，",
+        "从 { 开始到 } 结束，不要解释、不要 Markdown。",
+        "严格只使用本轮用户消息末尾的字段表，不要自造宿主字段。",
+        "重点核对：expectedChanges 必须是对象数组 [{target, before, after, reason}]，",
+        "不能写成字符串数组；assumptions[].value 必须是字符串；",
+        "targets.parameters[].change 只能是 higher|lower|set；",
+        "若宿主提示某节点位于多个声层路径上，必须在 sharedImpact 中逐条声明，",
+        "affectsLayerIds 照提示填写；不要写 editId、status、appliedRevision、scopeCheck、planMapping。",
+    ]
+    if diagnostics:
+        lines.append("宿主校验发现（逐条修正）：")
+        for item in list(diagnostics)[:12]:
+            if not isinstance(item, Mapping):
+                continue
+            lines.append(f"- {item.get('path') or '$'}: {item.get('message') or ''}"
+                         f" {item.get('suggestion') or ''}".rstrip())
+    lines.append("现在只输出修正后的 {\"summary\": ..., \"editPlan\": ...} JSON。")
+    messages.append({"role": "user", "content": "\n".join(lines)})
+    return messages
 
 
 def build_generation_prompt(instruction: str,
@@ -349,6 +705,11 @@ def build_generation_prompt(instruction: str,
             f"用户需求：{instruction.strip()}\n\n"
             f"已经宿主校验的声音设计计划（SoundPlan，必须落实）：\n"
             f"{PLAN_BEGIN}\n{plan_text}\n{PLAN_END}\n\n"
+            f"当前工程的真实 layer id（node.add.layerId 只能从这里取；逻辑声层不是工程 layer）：\n"
+            f"{json.dumps([layer.get('id') for layer in (graph.get('layers') or [])], ensure_ascii=False)}\n\n"
+            f"当前工程已有节点 id（**禁止**再对这些 id 写 node.add；复用/修改已有节点请用 "
+            f"parameter.set / envelope.set）：\n"
+            f"{json.dumps([node.get('id') for node in (graph.get('nodes') or [])], ensure_ascii=False)}\n\n"
             f"宿主按计划推导出的必备图操作（照着实现，端口可从目录核对）：\n"
             f"{projected_text}\n\n"
             f"当前工程（SoundGraph 紧凑视图）：\n{graph_text}\n\n"
@@ -538,10 +899,14 @@ def build_edit_plan_prompt(instruction: str,
             f"以当前工程为准，不要用旧计划覆盖用户刚才的修改）：\n{plan_text}\n\n"
             f"上一次有效编辑（只用于理解指代：state=applied 表示修改仍在当前工程中，"
             f"state=modified 表示已被撤销或被用户手改，仍以当前工程为准；没有则为空）：\n{last_text}\n\n"
+            f"{_shared_impact_hint(graph, applied_plan)}\n\n"
             f"最近对话：\n{_recent_text(recent_messages)}\n\n"
             f"可用模块目录（新增节点只能来自这里，id@version 必须精确匹配）：\n"
             f"{CATALOG_BEGIN}\n{_catalog_text(catalog)}\n{CATALOG_END}\n\n"
-            "请按 skill 只输出 {\"summary\": ..., \"editPlan\": ...} 这一个 JSON 对象；"
+            f"{EDIT_PLAN_MODEL_SCHEMA}\n\n"
+            f"{EDIT_PLAN_SCHEMA_EXAMPLE}\n\n"
+            f"{_catalog_limit_text(catalog)}\n\n"
+            "请按 skill 与上方字段表只输出 {\"summary\": ..., \"editPlan\": ...} 一个 JSON 对象；"
             "若信息不足以确定目标，输出 clarification.needed=true。")},
     ]
 
@@ -630,6 +995,31 @@ def _strip_fence(text: str) -> str:
     return stripped.strip()
 
 
+def prepare_model_plan(body: Any, graph: Mapping[str, Any]) -> Any:
+    """Complete only deterministic model defaults before strict validation."""
+    if not isinstance(body, dict):
+        return body
+    from copy import deepcopy
+    result = deepcopy(body)
+    seed = graph.get("seed", 42)
+    for parent, field in (("targets", "randomness"), ("procedural", "random")):
+        obj = result.get(parent)
+        spec = obj.get(field) if isinstance(obj, dict) else None
+        if isinstance(spec, dict) and spec.get("kind") == "seeded" and "seed" not in spec:
+            if type(seed) is int:
+                spec["seed"] = seed % (2 ** 31)
+    proc = result.get("procedural")
+    transitions = proc.get("transitions") if isinstance(proc, dict) else None
+    if isinstance(transitions, list):
+        for edge in transitions:
+            if not isinstance(edge, dict):
+                continue
+            for alias, key in (("fromStateId", "from"), ("toStateId", "to")):
+                if alias in edge and key not in edge:
+                    edge[key] = edge.pop(alias)
+    return result
+
+
 def parse_plan_reply(text: str) -> Dict[str, Any]:
     """Extract ``{summary, plan}`` from the model reply.
 
@@ -640,25 +1030,34 @@ def parse_plan_reply(text: str) -> Dict[str, Any]:
     """
 
     if not isinstance(text, str) or text.strip() == "":
-        raise PlanningError("PLAN_INVALID", "模型没有返回声音设计计划。")
+        raise PlanningError(
+            "PLAN_EMPTY_CONTENT",
+            "模型没有返回可用于声音设计的正式正文（content 为空）。"
+            "可重试；若启用了深度思考，请关闭思考或检查该模型的服务端输出配置。",
+            detail=f"content_chars={0 if not isinstance(text, str) else len(text)}")
     body = _strip_fence(text)
     payload: Any = None
     try:
         payload = json.loads(body)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as first_error:
         candidate = _extract_first_object(body)
         if candidate is None:
             raise PlanningError(
-                "PLAN_INVALID",
-                "模型输出里没有可解析的 SoundPlan JSON 对象。") from None
+                "PLAN_JSON_MISSING",
+                "模型输出里没有可解析的 SoundPlan JSON 对象（没有找到完整的 {…}）。",
+                detail=f"content_chars={len(text)};json_error={first_error.msg}") from None
         try:
             payload = json.loads(candidate)
         except json.JSONDecodeError as error:
             raise PlanningError(
-                "PLAN_INVALID",
-                f"模型输出的计划 JSON 不合法：{error.msg}。") from None
+                "PLAN_JSON_INVALID",
+                f"模型输出的计划 JSON 不合法：{error.msg}（位置 {error.pos}）。",
+                detail=f"content_chars={len(text)};json_error={error.msg};pos={error.pos}") from None
     if not isinstance(payload, Mapping):
-        raise PlanningError("PLAN_INVALID", "模型输出必须是 JSON 对象。")
+        raise PlanningError(
+            "PLAN_NOT_OBJECT",
+            "模型输出的 JSON 不是对象（SoundPlan 必须是 JSON 对象）。",
+            detail=f"payload_type={type(payload).__name__}")
     summary = payload.get("summary", "")
     if not isinstance(summary, str):
         summary = ""
@@ -669,7 +1068,7 @@ def parse_plan_reply(text: str) -> Dict[str, Any]:
             # The model answered the *programming* question at the planning step.
             # Say so instead of failing later with "missing layers".
             raise PlanningError(
-                "PLAN_INVALID",
+                "PLAN_WRONG_KIND",
                 "模型返回的是图操作（operations），不是声音设计计划（plan）。")
         # Be forgiving: a reply that is itself the plan body is accepted, but it
         # still has to pass full host validation before anything is built.
@@ -733,25 +1132,33 @@ def parse_edit_plan_reply(text: str) -> Dict[str, Any]:
     """
 
     if not isinstance(text, str) or text.strip() == "":
-        raise PlanningError("EDIT_PLAN_INVALID", "模型没有返回局部编辑计划。")
+        raise PlanningError(
+            "EDIT_PLAN_EMPTY_CONTENT",
+            "模型没有返回可用于局部编辑的正式正文（content 为空）。",
+            detail="content_chars=0")
     body = _strip_fence(text)
     payload: Any = None
     try:
         payload = json.loads(body)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as first_error:
         candidate = _extract_first_object(body)
         if candidate is None:
             raise PlanningError(
-                "EDIT_PLAN_INVALID",
-                "模型输出里没有可解析的 SoundEditPlan JSON 对象。") from None
+                "EDIT_PLAN_JSON_MISSING",
+                "模型输出里没有可解析的 SoundEditPlan JSON 对象。",
+                detail=f"content_chars={len(text)};json_error={first_error.msg}") from None
         try:
             payload = json.loads(candidate)
         except json.JSONDecodeError as error:
             raise PlanningError(
-                "EDIT_PLAN_INVALID",
-                f"模型输出的编辑计划 JSON 不合法：{error.msg}。") from None
+                "EDIT_PLAN_JSON_INVALID",
+                f"模型输出的编辑计划 JSON 不合法：{error.msg}（位置 {error.pos}）。",
+                detail=f"content_chars={len(text)};json_error={error.msg};pos={error.pos}") from None
     if not isinstance(payload, Mapping):
-        raise PlanningError("EDIT_PLAN_INVALID", "模型输出必须是 JSON 对象。")
+        raise PlanningError(
+            "EDIT_PLAN_NOT_OBJECT",
+            "模型输出必须是 JSON 对象。",
+            detail=f"payload_type={type(payload).__name__}")
     summary = payload.get("summary", "")
     if not isinstance(summary, str):
         summary = ""

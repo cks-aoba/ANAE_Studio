@@ -22,6 +22,36 @@ SoundGraph 仍然是可执行声音程序的公共表示，SoundPlan 只是绑�
 | `schemaVersion` | 计划**格式**版本，只有破坏性形状变化才升 | 契约 |
 | `planRevision` | 某一份计划内容的**修订**号（同一 `planId` 的第几次写入） | 宿主 |
 
+## M3-05b · 模型字段表、范围摘要与一次计划修复
+
+真实模型验证发现：只描述设计目标不足以让模型写出宿主可接受的 `SoundPlan`；
+模型会自造 `id`/`type`/`params`/`amplitudeEnvelope` 等字段，或写出目录范围外的
+参数（例如 `anae.modal-resonator.frequency` > 2000 Hz）。计划提示词现已包含：
+
+- `SoundPlan 最小字段表`（与 `soundplan.py` 的允许键集合一致，列出宿主会拒绝的
+  常见自造字段）与一个合法形状示例；`schemaVersion` 仍由宿主默认/校验。
+- 数值与枚举约束（pitch 范围非负、`amplitude.envelope` 枚举、assumptions 值为
+  字符串、无音高层可省略 `pitch` 等）。
+- 由**真实模块目录**动态生成的 `目录参数范围摘要`（不是固定配方）。
+- 生成提示词另附当前工程真实 layer id 与**既有节点 id**，明确逻辑声层不是
+  SoundGraph layer，`node.add.layerId` 只能取工程 layer（通常为 `main`），且禁止对
+  既有节点 id（如 `sine-1`）再次 `node.add`。
+- 计划中的 `nodes`/`sharedNodes` 只能声明**新增**节点；与当前工程已有节点 id 冲突会报
+  可修复的 `PLAN_NODE_ID_CONFLICT`，避免问题拖到生成阶段耗尽修复预算。
+- `layers[].relations[].layerId` 只能引用本计划 `layers` 中声明的其他逻辑声层；不能引用
+  自己，也不能引用 `sharedNodes`/`nodes` 的 id（如 `mix`）。
+
+解析失败使用独立错误码：`PLAN_EMPTY_CONTENT`、`PLAN_JSON_MISSING`、
+`PLAN_JSON_INVALID`、`PLAN_NOT_OBJECT`、`PLAN_WRONG_KIND`；宿主校验失败仍为
+`PLAN_INVALID` 并带字段路径诊断。计划阶段最多调用 **2 次**：首轮失败后发
+`plan.repair.started`，把上一轮正文与宿主诊断交给 `plan-repair` 阶段（思考关闭、
+JSON 模式、6000 tokens）；修复后仍须完整解析与校验，通过则发 `plan.repaired`
+并继续，失败则 `plan.failed` + `draft.failed`，不写工程。
+
+`model.params` 在既有字段外增加 `thinking`、`thinkingSource`、`timeoutMs`、
+`timeoutSource`、`jsonMode`；`maxTokensSource` 新增 `default-thinking`（仅在用户
+显式开启思考、宿主自动放大预算时出现）。这些字段均为加性字段。
+
 ## 1. 身份与状态（宿主决定，模型不得伪造）
 
 模型输出里出现下列字段一律被丢弃，由宿主重建：

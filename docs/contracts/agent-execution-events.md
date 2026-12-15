@@ -202,7 +202,10 @@ user-facing description; readers may localize it but must derive stage state fro
 | `draft.started` | Task accepted, before the project context snapshot | — |
 | `context.prepared` | Real module catalog + graph + revision snapshot read | `modules` (count), `nodes` (count), `graphRevision`, `definitionRevision`, `durationMs` |
 | `model.requested` | Messages handed to the provider adapter | `model` (nullable), `provider` (nullable) |
-| `model.completed` | Provider returned the completion, before parsing | `model`, `provider`, `latencyMs` (nullable), `usage` (provider usage object or `null`; same counters as `model.usage` in §2, `null` = not reported and must render as unknown), `durationMs` |
+| `model.completed` | Provider returned the completion, before parsing | `model`, `provider`, `latencyMs` (nullable), `usage` (provider usage object or `null`; same counters as `model.usage` in §2, `null` = not reported and must render as unknown), `stage` (`model`), `phase` (`plan`/`generate`), `attempt` (1 or 2 for a repair call), `finishReason` (provider finish reason or `null`), `reasoningChars` (count only, never the hidden text), `durationMs` |
+| `plan.repair.started` | M3-05b: one bounded automatic plan-repair call begins after a plan body/validation failure or empty provider content | `stage` (`plan`), `attempt` (2), `reason`, `detail` (sanitized length/parse fact, nullable), `finishReason`, `reasoningChars` (from the failed first call, nullable), `diagnostics[]` (host validation paths), `durationMs` |
+| `plan.repaired` | M3-05b: the repair call produced a plan that passed host validation | `stage` (`plan`), `attempt` (2), `durationMs` |
+| `plan.failed` | Plan parsing/validation or the plan model call failed (terminal for the plan stage) | `stage` (`plan`), `error` (`{code,message,retryable,detail?}`), `diagnostics[]`, `durationMs` |
 | `validation.started` | Host parses the envelope and re-checks whitelist/parameters/ports | — |
 | `validation.failed` | Validation rejected this attempt; may be followed by `repair.started` or a terminal event | `error` (`{code,message,retryable}`), `diagnostics[]`, `operations[]`, `summary`, `durationMs` |
 | `repair.started` | A bounded auto-repair attempt begins (new model call) | `diagnostics[]` (the sanitized diagnostics being repaired) |
@@ -239,6 +242,40 @@ or `draft.cancelled`; when the repair budget is exhausted the host emits
 start another repair). `model.completed.payload.model`/`provider` may be `null`
 when a mock/unknown profile did not report them; UI renders "unknown", not a
 fabricated value.
+
+### 5.3.1 Plan repair (M3-05b)
+
+The planning stage has its own hard budget: **at most two plan calls** (the
+original call plus one repair). The host still parses and validates the repaired
+body; nothing is accepted on the model's word.
+- M3-05b: the plan prompt includes the exact field table plus the host-computed
+  catalog parameter ranges; creation `nodes`/`sharedNodes` may not reuse an
+  existing graph node id (`PLAN_NODE_ID_CONFLICT`, repairable); `relations[].layerId`
+  may only reference another declared logical layer (not itself, not a node id).
+
+```text
+draft.started → context.prepared → plan.started → model.requested →
+model.completed → plan.repair.started → model.requested →
+model.completed → plan.repaired → plan.validated → plan.created → ...
+```
+
+- Repair is triggered by a malformed/incomplete plan, a host validation failure
+  (`plan.repair.started.diagnostics` carries the exact field paths), or a
+  provider `EMPTY_CONTENT`/`INVALID_RESPONSE` reply. A timeout/rate-limit/
+  provider error is not silently retried as a repair.
+- `plan.repair.started` is emitted only when the repair call really starts;
+  `plan.repaired` only after the second reply passed validation. If the repair
+  still fails, `plan.failed` plus `draft.failed` carry its structured code
+  (`PLAN_INVALID`, `PLAN_JSON_INVALID`, `PLAN_JSON_MISSING`, `PLAN_EMPTY_CONTENT`,
+  …) and diagnostics; no plan or graph write occurs.
+- The plan stage's `model.params` on the resulting plan records the call that
+  produced the accepted plan (usually `stage: "plan-repair"`), while the
+  draft/plan execution usage includes both plan calls. `draft.failed.error`
+  may include `detail` (sanitized lengths/parse facts) and the terminal error
+  is shown once in the Studio error card.
+- Generation keeps its separate bounded repair (`validation.failed` →
+  `repair.started` → ...); plan repair and generation repair never combine
+  into more than the documented budgets.
 
 ### 5.4 UI and timing rules
 
@@ -279,13 +316,21 @@ into a run envelope.
 不受影响。`draft.started` 新增 `mode: "create" | "edit"`；`model.requested`/`model.completed`
 的 `phase` 新增 `"edit-plan"`。
 
+M3-05b：编辑计划阶段同样最多 2 次调用（首轮 + 1 次修复，复用 `plan-repair` 阶段参数）。
+解析、校验或**纯** `EDIT_SHARED_IMPACT_UNDECLARED` 预检失败会触发 `edit.plan.repair.started`；
+锁、保留、不支持版本等非修复性拒绝直接 `edit.plan.failed`，不交回模型重试。编辑提示词附带
+宿主按真实连线与已应用计划计算的「共享影响提示」；修复诊断针对共享影响缺失给出必须补的
+`sharedImpact` 对象。
+
 | 事件 | 时机 | 关键载荷 |
 | --- | --- | --- |
 | `edit.started` | 读取实时图/计划/参考编辑后，发起编辑规划调用前（M3-05a 增 `referenceEdit{editId,state,appliedRevision,targetNodes,missingTargetNodes}` 与 `editHistoryCount`；无有效参考时 `referenceEdit:null`） | `editId`, `requestText`, `graphRevision`, `baseGraphRevision`, `nodeCount`, `hasAppliedPlan`, `appliedPlanId`, `planStale`, `hasPreviousEdit`, `planDifferences` |
 | `edit.targets.located` | 编辑计划通过宿主校验后 | `editId`, `intent{summary, editType}`, `targets`（摘要）, `preserve`, `sharedImpact` |
 | `edit.dependencies.checked` | 生成**之前**的锁定与共享预检 | `blocked`, `blockers[{code,target,message}]`, `affectedPlanLayers`, `affectedGraphLayers`, `otherAffectedPlanLayers`, `sharedCandidates`, `additiveSharedNodes` |
 | `edit.plan.created` | 编辑计划通过校验、预检未阻断 | `editId`, `editPlan`, `summary`, `editType`, `targets`, `preserve`, `sharedImpact`, `notes` |
-| `edit.plan.failed` | 解析/校验编辑计划失败 | `error{code,message,diagnostics}` |
+| `edit.plan.repair.started` | M3-05b：编辑计划解析/校验失败，或纯 `EDIT_SHARED_IMPACT_UNDECLARED` 预检阻断后，开始**唯一一次**修复调用 | `stage:"edit"`, `attempt:2`, `editId`, `reason`, `detail`（脱敏事实）, `finishReason`, `reasoningChars`, `diagnostics[]`（含 `path`、`target`、精确 `suggestion`，共享影响缺失时会列出必须补的 `sharedImpact` 对象）, `durationMs` |
+| `edit.plan.repaired` | 修复后的编辑计划通过解析、校验与预检 | `stage:"edit"`, `attempt:2`, `editId`, `durationMs` |
+| `edit.plan.failed` | 编辑计划解析/校验/预检失败（修复耗尽或非修复性拒绝，如锁/保留/不支持版本） | `error{code,message,retryable,detail}`, `diagnostics[]`（`EDIT_SHARED_IMPACT_UNDECLARED` 带精确应补对象；非修复项 `repairable:false`） |
 | `edit.clarification` | 需要用户澄清，未写工程 | `editId`, `question`, `candidates[{kind,id,label,reason}]`, `summary`, `graphRevision`, `written:false` |
 | `edit.render.checked` | 候选隔离构建成功后，宿主用一次性渲染探测候选是否可试听 | `passed`, `error{code,message}`（失败时）, `attempt` |
 | `edit.diff.computed` | 候选真实构建完成、语义差异算完 | `editId`, `attempt`, `summary`（计数）, `addedNodes`, `removedNodes`, `changedParameters[{nodeId,parameterId,before,after}]`, `changedEnvelopes`, `addedConnections`, `removedConnections`, `outputChanged` |

@@ -8,7 +8,7 @@
  * reducer rejects foreign `runId`s).
  */
 
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   AneApiError,
   createAneApiClient,
@@ -225,6 +225,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
   const draftTaskPhase = ref<"idle" | "starting" | "context" | "model" | "validation"
     | "plan" | "repair" | "execution" | "mapping" | "building" | "completed"
     | "failed" | "cancelled">("idle");
+  const draftIntent = ref("");
   const draftTaskLabel = ref("");
   const draftTaskStartedAt = ref<number | null>(null);
   const draftElapsed = ref(0);
@@ -248,10 +249,14 @@ export function useAgentChat(options: AgentChatOptions = {}) {
   const previewSide = ref<"base" | "candidate" | null>(null);
   const previewRenderingSide = ref<"base" | "candidate" | null>(null);
   const draftError = ref<{
-    message: string;
-    diagnostics: readonly Readonly<Record<string, unknown>>[];
-    operations: readonly Readonly<Record<string, unknown>>[];
-    instruction: string;
+    readonly message: string;
+    readonly code: string | null;
+    readonly stage: string | null;
+    readonly detail: string | null;
+    readonly retryable: boolean;
+    readonly diagnostics: readonly Readonly<Record<string, unknown>>[];
+    readonly operations: readonly Readonly<Record<string, unknown>>[];
+    readonly instruction: string;
   } | null>(null);
   // Unified entry: the model chooses chat / project question / draft.
   const routing = ref(false);
@@ -282,6 +287,16 @@ export function useAgentChat(options: AgentChatOptions = {}) {
   function emitPhase(next: AgentVisualPhase): void {
     options.onPhase?.(next);
   }
+
+  // Keep chat's request guard separate: a route hands off to sendChat/startDraft.
+  watch(() => routing.value || drafting.value, (busy) => {
+    if (busy) {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      emitPhase("working");
+    } else if (!working.value) {
+      emitPhase(soundDraft.value?.status === "created" && draftError.value === null ? "draft-ready" : "idle");
+    }
+  });
 
   function stopClock(): void {
     if (clock !== null) {
@@ -604,6 +619,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     draftError.value = null;
     draftTaskId.value = null;
     draftTaskPhase.value = "idle";
+    draftIntent.value = "";
     draftTaskLabel.value = "";
     draftTaskStartedAt.value = null;
     draftElapsed.value = 0;
@@ -1577,22 +1593,31 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       const conversationPayload = event.payload["conversation"] as AgentConversation | undefined;
       if (conversationPayload) conversation.value = conversationPayload;
     }
-    if (event.type === "validation.failed" || event.type === "draft.failed") {
+    if (event.type === "draft.failed") {
       const error = (event.payload["error"] ?? {}) as Readonly<Record<string, unknown>>;
       const diagnostics = (event.payload["diagnostics"] ?? []) as readonly Readonly<Record<string, unknown>>[];
       const operations = (event.payload["operations"] ?? []) as readonly Readonly<Record<string, unknown>>[];
+      // M3-05b: a draft-task failure is shown once, by the draft error card.
+      // Setting agentError here duplicated the same message in the global
+      // banner; global errors remain for routing/chat failures outside a task.
       draftError.value = {
         message: typeof error["message"] === "string" ? error["message"] : "草稿没有通过校验。",
+        code: typeof error["code"] === "string" ? error["code"] : null,
+        stage: typeof (event.payload["stage"]) === "string"
+          ? String(event.payload["stage"]) : null,
+        detail: typeof error["detail"] === "string" ? error["detail"] : null,
+        retryable: error["retryable"] !== false,
         diagnostics,
         operations,
         instruction: lastSend.value?.text ?? "",
       };
-      if (typeof error["code"] === "string") {
-        agentError.value = { code: error["code"],
-                            message: typeof error["message"] === "string" ? error["message"] : "草稿失败。" };
-      }
       drafting.value = false;
       stopDraftTimer();
+    }
+    if (event.type === "validation.failed") {
+      // A repairable validation failure keeps running; the final terminal event
+      // decides what the user sees. Keep the task alive and its stages visible.
+      drafting.value = true;
     }
     if (event.type === "draft.completed" || event.type === "draft.cancelled") {
       drafting.value = false;
@@ -1641,6 +1666,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     restoredPlanRecord.value = null;
     draftEvents.value = [];
     draftTaskPhase.value = "starting";
+    draftIntent.value = text;
     draftTaskLabel.value = "准备工程上下文";
     draftTaskStartedAt.value = Date.now();
     draftElapsed.value = 0;
@@ -1694,9 +1720,13 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       if (epoch !== scopeEpoch) return false;
       if (error instanceof DOMException && error.name === "AbortError") return false;
       const failure = errorFrom(error);
-      agentError.value = failure;
+      // Same single-entry rule for a task that failed before its stream opened.
       draftError.value = {
         message: failure.message,
+        code: failure.code,
+        stage: "start",
+        detail: null,
+        retryable: true,
         diagnostics: [],
         operations: [],
         instruction: text,
@@ -2222,6 +2252,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     drafting,
     draftTaskId,
     draftTaskPhase,
+    draftIntent,
     draftTaskLabel,
     draftTaskStartedAt,
     draftElapsed,

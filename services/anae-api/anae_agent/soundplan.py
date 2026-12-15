@@ -1270,6 +1270,21 @@ def validate_plan(raw: Any, *, catalog: Sequence[Mapping[str, Any]],
 
     # -- locks ----------------------------------------------------------
     if graph is not None and not allow_locked:
+        existing_nodes = {
+            str(node.get("id")) for node in graph.get("nodes") or []
+            if isinstance(node, Mapping) and node.get("id") is not None}
+        conflicts = sorted((node_ids | shared_ids) & existing_nodes)
+        if conflicts:
+            # M3-05b: a creation plan may only declare *new* nodes. Re-using an
+            # existing id makes the projection emit node.add for an id that is
+            # already in the project; generation would fail with a confusing
+            # DRAFT_REPAIR_BUDGET_EXHAUSTED instead of a repairable plan error.
+            report.error(
+                "$.layers.nodes",
+                f"计划声明的节点 id 已存在于当前工程：{', '.join(conflicts)}。",
+                "计划中的 nodes/sharedNodes 只能声明新增节点；复用或修改已有节点请勿再次 "
+                "node.add，改用对应的现有节点，或为新增节点换一个唯一 id。",
+                code="PLAN_NODE_ID_CONFLICT")
         locked_nodes = {str(node.get("id")) for node in graph.get("nodes") or []
                         if isinstance(node, Mapping) and node.get("locked") is True}
         locked_layers = {str(layer.get("id")) for layer in graph.get("layers") or []

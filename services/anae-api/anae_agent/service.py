@@ -257,10 +257,6 @@ class AgentService:
         if cancel_event is not None and cancel_event.is_set():
             raise AgentError("CANCELLED", "草稿生成已取消。")
         resolved = self.settings.resolve(profile_id)
-        provider = create_provider(resolved)
-        if provider_ref is not None:
-            provider_ref["provider"] = provider
-            provider_ref["cancel"] = provider.cancel
         system: Optional[str] = None
         chat: list[ChatMessage] = []
         for item in messages:
@@ -275,7 +271,7 @@ class AgentService:
             else:
                 chat.append(ChatMessage(role=role, content=content))
         options = resolved.config.options
-        # M3-05a: one precedence chain for every structured task. Explicit
+        # M3-05a/05b: one precedence chain for every structured task. Explicit
         # arguments stay supported for callers that are not stage-based; the
         # preferred path is `stage=` so the user's profile settings win over
         # task defaults and the server's per-stage safety bounds are applied.
@@ -284,11 +280,26 @@ class AgentService:
             params = model_params.resolve_model_parameters(options, stage)
             effective_max_tokens = params["maxTokens"]
             effective_temperature = params["temperature"]
+            effective_thinking = params["thinking"]
+            effective_timeout = params["timeoutMs"]
+            response_format = ({"type": "json_object"}
+                               if params.get("jsonMode") else None)
         else:
             effective_max_tokens = (max_tokens if max_tokens is not None
                                     else options.max_output_tokens)
             effective_temperature = (temperature if temperature is not None
                                      else options.temperature)
+            effective_thinking = options.thinking
+            effective_timeout = options.timeout_ms or timeout_ms
+            response_format = None
+        # A profile timeout is the user's explicit upper bound; a stage timeout
+        # applies only when the profile did not set one.
+        if options.timeout_ms is not None:
+            effective_timeout = min(int(options.timeout_ms), int(effective_timeout))
+        provider = create_provider(resolved, timeout_ms=effective_timeout)
+        if provider_ref is not None:
+            provider_ref["provider"] = provider
+            provider_ref["cancel"] = provider.cancel
         request = ModelRequest(
             model=resolved.config.model_id,
             messages=chat,
@@ -297,8 +308,9 @@ class AgentService:
             max_tokens=effective_max_tokens,
             top_p=(None if params is None else params.get("topP")),
             stream=False,
-            timeout_ms=options.timeout_ms or timeout_ms,
-            thinking=options.thinking,
+            timeout_ms=effective_timeout,
+            thinking=effective_thinking,
+            response_format=response_format,
         )
         try:
             response = provider.generate(request)
@@ -324,6 +336,9 @@ class AgentService:
             "profileId": resolved.id,
             # M3-05a: the parameters the provider really received.
             "params": params,
+            # M3-05b: sanitized response facts used by task diagnostics and the
+            # plan-repair decision (never the hidden reasoning text itself).
+            "reasoningChars": len(response.reasoning or ""),
         }
 
 

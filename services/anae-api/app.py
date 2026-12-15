@@ -45,6 +45,16 @@ STATUS = {
     # M3-04 SoundPlan failures. A plan is rejected before any graph write, so
     # these never leave the project half-edited.
     "PLAN_INVALID": 422,
+    "PLAN_EMPTY_CONTENT": 502,
+    "PLAN_JSON_INVALID": 422,
+    "PLAN_JSON_MISSING": 422,
+    "PLAN_NOT_OBJECT": 422,
+    "PLAN_WRONG_KIND": 422,
+    "PLAN_REPAIR_BUDGET_EXHAUSTED": 422,
+    "EDIT_PLAN_EMPTY_CONTENT": 502,
+    "EDIT_PLAN_JSON_INVALID": 422,
+    "EDIT_PLAN_JSON_MISSING": 422,
+    "EDIT_PLAN_NOT_OBJECT": 422,
     "PLAN_OVER_BUDGET": 422,
     "PLAN_UNKNOWN_MODULE": 422,
     "PLAN_UNSUPPORTED_VERSION": 409,
@@ -1870,6 +1880,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
 
         def adopt(body: Any, *, route: str,
                   generated: Optional[Mapping[str, Any]] = None) -> dict:
+            if generated is not None:
+                body = sound_planning.prepare_model_plan(body, graph)
             canonical = soundplan.validate_plan(body, catalog=catalog, graph=graph)
             bound = soundplan.bind_host_identity(
                 canonical, identity=identity(),
@@ -1915,44 +1927,130 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "stage": "model", "phase": "plan",
                 "label": "请求模型制定声音设计计划", "attempt": 1,
                 "durationMs": int((time.monotonic() - prompt_started) * 1000)})
-            model_started = time.monotonic()
-            generated = agent.generate_once(
-                messages, profile_id=ctx.get("profile_id"), stage="plan",
-                cancel_event=cancel_event,
-                provider_ref=ctx.get("provider_ref") or {})
-            calls += 1
-            usage = generated.get("usage") or {}
-            for key in usage_total:
-                value = usage.get(key)
-                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                    usage_total[key] += value
-            send("model.completed", {
-                "stage": "model", "phase": "plan", "label": "计划模型已返回",
-                "attempt": 1, "model": generated.get("model"),
-                "provider": generated.get("provider"),
-                "latencyMs": generated.get("latencyMs"), "usage": usage,
-                "durationMs": int((time.monotonic() - model_started) * 1000)})
-            if cancel_event is not None and cancel_event.is_set():
-                send("plan.cancelled", {"stage": "plan", "label": "计划已取消"})
-                raise sdk_programming.ProgrammingError("CANCELLED", "声音计划已取消。")
-            validation_started = time.monotonic()
-            try:
-                reply = sound_planning.parse_plan_reply(generated["content"])
-                plan = adopt(reply["plan"], route="plan", generated=generated)
-            except (sound_planning.PlanningError, soundplan.SoundPlanError) as error:
-                payload = error.to_dict()
+            def accumulate_usage(generated_call: Mapping[str, Any]) -> None:
+                call_usage = generated_call.get("usage") or {}
+                for key in usage_total:
+                    value = call_usage.get(key)
+                    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                        usage_total[key] += value
+
+            def plan_failure(error: Any, *, label: str) -> None:
+                payload = error.to_dict() if callable(getattr(error, "to_dict", None)) \
+                    else {"code": "PLAN_INVALID", "message": str(error)}
+                detail = payload.get("detail") if isinstance(payload, Mapping) else None
                 send("plan.failed", {
-                    "stage": "plan", "label": "声音设计计划未通过校验",
+                    "stage": "plan", "label": label,
                     "error": {"code": payload.get("code", "PLAN_INVALID"),
                               "message": payload.get("message") or "计划无效。",
-                              "retryable": False},
+                              "retryable": bool(payload.get("retryable")),
+                              "detail": detail},
                     "diagnostics": payload.get("diagnostics") or [],
-                    "durationMs": int((time.monotonic()
-                                       - validation_started) * 1000)})
+                    "durationMs": int((time.monotonic() - started) * 1000)})
                 raise sdk_programming.ProgrammingError(
                     payload.get("code") or "PLAN_INVALID",
                     payload.get("message") or "声音设计计划没有通过宿主校验。",
-                    diagnostics=list(payload.get("diagnostics") or [])) from None
+                    diagnostics=list(payload.get("diagnostics") or []),
+                    retryable=bool(payload.get("retryable")),
+                    detail=detail) from None
+
+            model_started = time.monotonic()
+            plan_error: Optional[Any] = None
+            try:
+                generated = agent.generate_once(
+                    messages, profile_id=ctx.get("profile_id"), stage="plan",
+                    cancel_event=cancel_event,
+                    provider_ref=ctx.get("provider_ref") or {})
+            except Exception as error:  # noqa: BLE001 - public error envelope
+                if cancel_event is not None and cancel_event.is_set():
+                    raise sdk_programming.ProgrammingError(
+                        "CANCELLED", "声音计划已取消。") from None
+                payload = error.to_dict() if callable(getattr(error, "to_dict", None)) \
+                    else {"code": "PLAN_INVALID", "message": str(error)}
+                calls += 1
+                # M3-05b: a provider that completed with no usable assistant
+                # content (reasoning-only / null / truncated before content) gets
+                # the same single bounded repair attempt as an invalid plan body.
+                if payload.get("code") in ("EMPTY_CONTENT", "INVALID_RESPONSE"):
+                    plan_error = error
+                    generated = {"content": "", "usage": {}, "model": None,
+                                 "provider": None, "latencyMs": None, "params": None}
+                else:
+                    plan_failure(error, label="模型没有返回可用的声音设计计划")
+            if plan_error is None:
+                calls += 1
+                usage = generated.get("usage") or {}
+                accumulate_usage(generated)
+                send("model.completed", {
+                    "stage": "model", "phase": "plan", "label": "计划模型已返回",
+                    "attempt": 1, "model": generated.get("model"),
+                    "provider": generated.get("provider"),
+                    "finishReason": generated.get("finishReason"),
+                    "reasoningChars": generated.get("reasoningChars"),
+                    "latencyMs": generated.get("latencyMs"), "usage": usage,
+                    "durationMs": int((time.monotonic() - model_started) * 1000)})
+                if cancel_event is not None and cancel_event.is_set():
+                    send("plan.cancelled", {"stage": "plan", "label": "计划已取消"})
+                    raise sdk_programming.ProgrammingError("CANCELLED", "声音计划已取消。")
+                validation_started = time.monotonic()
+                try:
+                    reply = sound_planning.parse_plan_reply(generated["content"])
+                    plan = adopt(reply["plan"], route="plan", generated=generated)
+                except (sound_planning.PlanningError, soundplan.SoundPlanError) as error:
+                    plan_error = error
+            else:
+                validation_started = model_started
+            # M3-05b: one bounded correction attempt. The host still validates
+            # the corrected body; a second failure is final (no infinite retry).
+            if plan is None and plan_error is not None:
+                payload = plan_error.to_dict()
+                diagnostics = list(payload.get("diagnostics") or [])
+                send("plan.repair.started", {
+                    "stage": "plan", "label": "自动修正声音设计计划", "attempt": 2,
+                    "reason": payload.get("message"),
+                    "detail": payload.get("detail"),
+                    "finishReason": generated.get("finishReason"),
+                    "reasoningChars": generated.get("reasoningChars"),
+                    "diagnostics": diagnostics,
+                    "durationMs": int((time.monotonic() - validation_started) * 1000)})
+                repair_started = time.monotonic()
+                repair_messages = sound_planning.build_plan_repair_prompt(
+                    messages, generated.get("content") or "",
+                    reason=str(payload.get("message") or "计划输出不可用。"),
+                    diagnostics=diagnostics)
+                try:
+                    repaired = agent.generate_once(
+                        repair_messages, profile_id=ctx.get("profile_id"),
+                        stage="plan-repair", cancel_event=cancel_event,
+                        provider_ref=ctx.get("provider_ref") or {})
+                except Exception as error:  # noqa: BLE001
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise sdk_programming.ProgrammingError(
+                            "CANCELLED", "声音计划已取消。") from None
+                    plan_failure(error, label="模型没有返回可用的声音设计计划（修正失败）")
+                calls += 1
+                repair_usage = repaired.get("usage") or {}
+                accumulate_usage(repaired)
+                send("model.completed", {
+                    "stage": "model", "phase": "plan", "label": "修正计划模型已返回",
+                    "attempt": 2, "model": repaired.get("model"),
+                    "provider": repaired.get("provider"),
+                    "finishReason": repaired.get("finishReason"),
+                    "reasoningChars": repaired.get("reasoningChars"),
+                    "latencyMs": repaired.get("latencyMs"), "usage": repair_usage,
+                    "durationMs": int((time.monotonic() - repair_started) * 1000)})
+                if cancel_event is not None and cancel_event.is_set():
+                    send("plan.cancelled", {"stage": "plan", "label": "计划已取消"})
+                    raise sdk_programming.ProgrammingError("CANCELLED", "声音计划已取消。")
+                try:
+                    reply = sound_planning.parse_plan_reply(repaired["content"])
+                    plan = adopt(reply["plan"], route="plan", generated=repaired)
+                except (sound_planning.PlanningError, soundplan.SoundPlanError) as error:
+                    payload = error.to_dict()
+                    plan_failure(error, label="声音设计计划修正后仍未通过校验")
+                generated = repaired
+                send("plan.repaired", {
+                    "stage": "plan", "label": "声音设计计划已自动修正", "attempt": 2,
+                    "durationMs": int((time.monotonic() - repair_started) * 1000)})
 
         elapsed = int((time.monotonic() - started) * 1000)
         send("plan.validated", {
@@ -2085,10 +2183,31 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         model_started = time.monotonic()
         # M3-05a: no hard-coded overrides — the shared stage resolver applies
         # the user's profile settings first and the server's safety bounds.
-        generated = agent.generate_once(
-            messages, profile_id=ctx.get("profile_id"), stage="edit-plan",
-            cancel_event=cancel_event,
-            provider_ref=ctx.get("provider_ref") or {})
+        try:
+            generated = agent.generate_once(
+                messages, profile_id=ctx.get("profile_id"), stage="edit-plan",
+                cancel_event=cancel_event,
+                provider_ref=ctx.get("provider_ref") or {})
+        except Exception as error:  # noqa: BLE001 - public error envelope
+            if cancel_event is not None and cancel_event.is_set():
+                raise sdk_programming.ProgrammingError(
+                    "CANCELLED", "局部编辑已取消。") from None
+            payload = error.to_dict() if callable(getattr(error, "to_dict", None)) \
+                else {"code": "EDIT_PLAN_INVALID", "message": str(error)}
+            send("edit.plan.failed", {
+                "stage": "edit", "label": "模型没有返回可用的局部编辑计划",
+                "error": {"code": payload.get("code", "EDIT_PLAN_INVALID"),
+                          "message": payload.get("message") or "局部编辑计划无效。",
+                          "retryable": bool(payload.get("retryable")),
+                          "detail": payload.get("detail")},
+                "diagnostics": payload.get("diagnostics") or [],
+                "durationMs": int((time.monotonic() - model_started) * 1000)})
+            raise sdk_programming.ProgrammingError(
+                payload.get("code") or "EDIT_PLAN_INVALID",
+                payload.get("message") or "局部编辑计划无效。",
+                diagnostics=list(payload.get("diagnostics") or []),
+                retryable=bool(payload.get("retryable")),
+                detail=payload.get("detail")) from None
         if cancel_event is not None and cancel_event.is_set():
             raise sdk_programming.ProgrammingError("CANCELLED", "局部编辑已取消。")
         usage = generated.get("usage") or {}
@@ -2101,30 +2220,185 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "stage": "model", "phase": "edit-plan", "label": "模型已返回局部编辑计划",
             "attempt": 1, "editId": edit_id,
             "model": generated.get("model"), "provider": generated.get("provider"),
+            "finishReason": generated.get("finishReason"),
+            "reasoningChars": generated.get("reasoningChars"),
             "latencyMs": generated.get("latencyMs"), "usage": usage,
             "durationMs": int((time.monotonic() - model_started) * 1000)})
 
+        edit_plan_error: Optional[Any] = None
+        reply: Dict[str, Any] = {}
+        canonical: Dict[str, Any] = {}
+
+        def validate_edit_plan_body(body: Mapping[str, Any]) -> Dict[str, Any]:
+            validated = editplan.validate_edit_plan(
+                body, catalog=catalog, graph=graph, applied_plan=applied_plan)
+            # M3-05b: a missing sharedImpact declaration is a model-plan omission
+            # (not a locked/preserve refusal): surface it BEFORE generation so
+            # the single bounded edit-plan repair can add the declaration.
+            preview = editplan.preview_impact(
+                graph, validated, applied_plan=applied_plan)
+            blockers = preview.get("blockers") or []
+            codes = [str(item.get("code")) for item in blockers]
+            # Only a pure missing-sharedImpact declaration is auto-repaired.
+            # A preserve/locked refusal keeps the original pre-generation
+            # dependency event and is never handed back to the model as a retry.
+            if blockers and all(code == "EDIT_SHARED_IMPACT_UNDECLARED"
+                                for code in codes):
+                requirements = sound_planning.shared_impact_requirements(
+                    graph, applied_plan)
+                diagnostics = []
+                for item in blockers:
+                    code = str(item.get("code"))
+                    suggestion = ("把被修改的共享路径节点写入 sharedImpact，effect 用 modifies，"
+                                  "affectsLayerIds 按共享影响提示如实填写。"
+                                  if code == "EDIT_SHARED_IMPACT_UNDECLARED"
+                                  else "改用不属于该保留声层路径的节点，或输出 clarify。")
+                    if code == "EDIT_SHARED_IMPACT_UNDECLARED":
+                        required = []
+                        for node_id in str(item.get("target") or "").split(","):
+                            node_id = node_id.strip()
+                            if not node_id:
+                                continue
+                            layers = requirements.get(node_id) or list(
+                                sorted(set(preview.get("affectedPlanLayers") or [])))
+                            required.append({
+                                "nodeId": node_id, "effect": "modifies",
+                                "affectsLayerIds": layers,
+                                "reason": "修改该节点会改变相关声层到输出的路径"})
+                        if required:
+                            suggestion = ("在 sharedImpact 中逐条补上这些对象（不要省略任一节点）："
+                                          + json.dumps(required, ensure_ascii=False))
+                    diagnostics.append({
+                        "severity": "error", "code": code,
+                        "path": ("$.sharedImpact"
+                                 if code == "EDIT_SHARED_IMPACT_UNDECLARED"
+                                 else "$.preserve"),
+                        "message": str(item.get("message") or ""),
+                        "target": str(item.get("target") or ""),
+                        "suggestion": suggestion,
+                        "repairable": code == "EDIT_SHARED_IMPACT_UNDECLARED"})
+                first = blockers[0]
+                raise editplan.EditPlanError(
+                    str(first.get("code") or "EDIT_SCOPE_BLOCKED"),
+                    str(first.get("message") or "本次修改会影响要求保留的声层。"),
+                    diagnostics)
+            return validated
+
         try:
             reply = sound_planning.parse_edit_plan_reply(generated.get("content") or "")
-        except sound_planning.PlanningError as error:
-            send("edit.plan.failed", {
-                "stage": "edit", "label": "模型输出不是可用的编辑计划",
-                "error": {"code": error.code, "message": error.message},
-                "diagnostics": error.diagnostics})
-            raise sdk_programming.ProgrammingError(
-                "EDIT_PLAN_INVALID", error.message,
-                diagnostics=error.diagnostics) from None
-        try:
-            canonical = editplan.validate_edit_plan(
-                reply["editPlan"], catalog=catalog, graph=graph,
-                applied_plan=applied_plan)
-        except editplan.EditPlanError as error:
-            send("edit.plan.failed", {
-                "stage": "edit", "label": "编辑计划未通过宿主校验",
-                "error": error.to_dict(), "diagnostics": error.diagnostics})
-            raise sdk_programming.ProgrammingError(
-                error.code, error.message,
-                diagnostics=error.diagnostics) from None
+            canonical = validate_edit_plan_body(reply["editPlan"])
+        except (sound_planning.PlanningError, editplan.EditPlanError) as error:
+            edit_plan_error = error
+
+        # M3-05b: one bounded correction attempt for the edit plan, matching the
+        # creation-plan budget. Shape errors are repairable; semantic refusals
+        # (locked targets, unsupported version, scope/preserve violations) are
+        # never handed back to the model as a retry.
+        if edit_plan_error is not None:
+            payload = edit_plan_error.to_dict()
+            diagnostics = list(payload.get("diagnostics") or [])
+            repairable = not diagnostics or all(
+                item.get("repairable") is not False
+                for item in diagnostics if isinstance(item, Mapping))
+            if not repairable:
+                send("edit.plan.failed", {
+                    "stage": "edit", "label": "编辑计划未通过宿主校验",
+                    "error": {"code": payload.get("code", "EDIT_PLAN_INVALID"),
+                              "message": payload.get("message") or "局部编辑计划无效。",
+                              "retryable": bool(payload.get("retryable")),
+                              "detail": payload.get("detail")},
+                    "diagnostics": diagnostics,
+                    "durationMs": int((time.monotonic() - model_started) * 1000)})
+                raise sdk_programming.ProgrammingError(
+                    payload.get("code") or "EDIT_PLAN_INVALID",
+                    payload.get("message") or "局部编辑计划无效。",
+                    diagnostics=diagnostics,
+                    retryable=bool(payload.get("retryable")),
+                    detail=payload.get("detail")) from None
+            repair_started = time.monotonic()
+            send("edit.plan.repair.started", {
+                "stage": "edit", "label": "自动修正局部编辑计划", "attempt": 2,
+                "editId": edit_id,
+                "reason": payload.get("message"),
+                "detail": payload.get("detail"),
+                "finishReason": generated.get("finishReason"),
+                "reasoningChars": generated.get("reasoningChars"),
+                "diagnostics": diagnostics,
+                "durationMs": int((time.monotonic() - model_started) * 1000)})
+            repair_messages = sound_planning.build_edit_plan_repair_prompt(
+                messages, generated.get("content") or "",
+                reason=str(payload.get("message") or "局部编辑计划不可用。"),
+                diagnostics=diagnostics)
+            try:
+                repaired = agent.generate_once(
+                    repair_messages, profile_id=ctx.get("profile_id"),
+                    stage="plan-repair", cancel_event=cancel_event,
+                    provider_ref=ctx.get("provider_ref") or {})
+            except Exception as error:  # noqa: BLE001 - public error envelope
+                if cancel_event is not None and cancel_event.is_set():
+                    raise sdk_programming.ProgrammingError(
+                        "CANCELLED", "局部编辑已取消。") from None
+                error_payload = error.to_dict() \
+                    if callable(getattr(error, "to_dict", None)) \
+                    else {"code": "EDIT_PLAN_INVALID", "message": str(error)}
+                send("edit.plan.failed", {
+                    "stage": "edit", "label": "模型没有返回可用的局部编辑计划（修正失败）",
+                    "error": {"code": error_payload.get("code", "EDIT_PLAN_INVALID"),
+                              "message": error_payload.get("message") or "局部编辑计划无效。",
+                              "retryable": bool(error_payload.get("retryable")),
+                              "detail": error_payload.get("detail")},
+                    "diagnostics": error_payload.get("diagnostics") or [],
+                    "durationMs": int((time.monotonic() - repair_started) * 1000)})
+                raise sdk_programming.ProgrammingError(
+                    error_payload.get("code") or "EDIT_PLAN_INVALID",
+                    error_payload.get("message") or "局部编辑计划无效。",
+                    diagnostics=list(error_payload.get("diagnostics") or []),
+                    retryable=bool(error_payload.get("retryable")),
+                    detail=error_payload.get("detail")) from None
+            if cancel_event is not None and cancel_event.is_set():
+                raise sdk_programming.ProgrammingError("CANCELLED", "局部编辑已取消。")
+            repair_usage = repaired.get("usage") or {}
+            for key in usage_total:
+                value = repair_usage.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    usage_total[key] += value
+            send("model.completed", {
+                "stage": "model", "phase": "edit-plan",
+                "label": "修正编辑计划模型已返回", "attempt": 2,
+                "editId": edit_id, "model": repaired.get("model"),
+                "provider": repaired.get("provider"),
+                "finishReason": repaired.get("finishReason"),
+                "reasoningChars": repaired.get("reasoningChars"),
+                "latencyMs": repaired.get("latencyMs"), "usage": repair_usage,
+                "durationMs": int((time.monotonic() - repair_started) * 1000)})
+            try:
+                reply = sound_planning.parse_edit_plan_reply(repaired.get("content") or "")
+                canonical = validate_edit_plan_body(reply["editPlan"])
+            except (sound_planning.PlanningError, editplan.EditPlanError) as error:
+                payload = error.to_dict()
+                send("edit.plan.failed", {
+                    "stage": "edit", "label": "局部编辑计划修正后仍未通过校验",
+                    "error": {"code": payload.get("code", "EDIT_PLAN_INVALID"),
+                              "message": payload.get("message") or "局部编辑计划无效。",
+                              "retryable": bool(payload.get("retryable")),
+                              "detail": payload.get("detail")},
+                    "diagnostics": payload.get("diagnostics") or [],
+                    "durationMs": int((time.monotonic() - repair_started) * 1000)})
+                raise sdk_programming.ProgrammingError(
+                    payload.get("code") or "EDIT_PLAN_INVALID",
+                    payload.get("message") or "局部编辑计划无效。",
+                    diagnostics=list(payload.get("diagnostics") or []),
+                    retryable=bool(payload.get("retryable")),
+                    detail=payload.get("detail")) from None
+            generated = repaired
+            usage = {"inputTokens": usage_total["inputTokens"],
+                     "outputTokens": usage_total["outputTokens"],
+                     "totalTokens": usage_total["totalTokens"],
+                     "reported": True, "synthetic": False}
+            send("edit.plan.repaired", {
+                "stage": "edit", "label": "局部编辑计划已自动修正", "attempt": 2,
+                "editId": edit_id,
+                "durationMs": int((time.monotonic() - repair_started) * 1000)})
 
         clarification = canonical.get("clarification")
         if isinstance(clarification, Mapping) and clarification.get("needed"):
@@ -2161,7 +2435,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             model={"model": generated.get("model"),
                    "provider": generated.get("provider"),
                    "route": "edit-plan",
-                   "latencyMs": generated.get("latencyMs"),
+                   "latencyMs": int((time.monotonic() - model_started) * 1000),
                    "usage": usage, "synthetic": usage.get("synthetic"),
                    "params": generated.get("params")},
             applied_plan_id=(applied_plan or {}).get("planId"))
@@ -2416,6 +2690,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "stage": "model", "phase": "generate", "label": "模型已返回",
                 "attempt": attempt, "planId": plan_id_ref, "editId": edit_id,
                 "model": generated.get("model"), "provider": generated.get("provider"),
+                "finishReason": generated.get("finishReason"),
+                "reasoningChars": generated.get("reasoningChars"),
                 "latencyMs": generated.get("latencyMs"), "usage": usage,
                 "durationMs": model_duration})
             if cancel_event is not None and cancel_event.is_set():

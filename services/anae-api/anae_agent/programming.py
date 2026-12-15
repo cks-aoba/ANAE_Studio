@@ -75,16 +75,21 @@ class ProgrammingError(Exception):
     """A structured failure with public diagnostics."""
 
     def __init__(self, code: str, message: str, *, diagnostics: Optional[List[dict]] = None,
-                 retryable: bool = False) -> None:
+                 retryable: bool = False, detail: Optional[str] = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.diagnostics = diagnostics or []
         self.retryable = retryable
+        #: Short sanitized fact (lengths / finish reason / parse error position).
+        self.detail = detail
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"code": self.code, "message": self.message,
-                "diagnostics": self.diagnostics, "retryable": self.retryable}
+        payload = {"code": self.code, "message": self.message,
+                   "diagnostics": self.diagnostics, "retryable": self.retryable}
+        if self.detail:
+            payload["detail"] = self.detail
+        return payload
 
 
 def module_catalog(session: Any) -> List[dict]:

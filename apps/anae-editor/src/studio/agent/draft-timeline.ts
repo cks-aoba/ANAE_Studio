@@ -200,14 +200,14 @@ export function deriveDraftStages(
       case "context.prepared":
         ensure("context");
         finish("context", payload);
-        addDetail(details.get("context")!,
-                  numberOrNull(payload["modules"]) === null
-                    ? null
-                    : `${payload["modules"]} modules`);
-        addDetail(details.get("context")!,
-                  numberOrNull(payload["nodes"]) === null
-                    ? null
-                    : `${payload["nodes"]} nodes`);
+        {
+          const modules = numberOrNull(payload["modules"]);
+          const nodes = numberOrNull(payload["nodes"]);
+          if (modules !== null || nodes !== null) {
+            addDetail(details.get("context")!,
+                      `${modules ?? "?"} modules · ${nodes ?? "?"} nodes`);
+          }
+        }
         break;
       case "plan.started":
         start("plan");
@@ -300,6 +300,30 @@ export function deriveDraftStages(
         fail("plan", payload);
         break;
       }
+      // M3-05b: one bounded edit-plan repair, symmetrically with plan repair.
+      case "edit.plan.repair.started": {
+        ensure("plan");
+        statuses.set("plan", "active");
+        attempts.set("plan", (attempts.get("plan") ?? 0) + 1);
+        addDetail(details.get("plan")!, "edit plan repair (attempt 2)");
+        const reason = stringOrNull(payload["reason"]);
+        if (reason !== null) addDetail(details.get("plan")!, reason);
+        const technical = stringOrNull(payload["detail"]);
+        if (technical !== null) addDetail(details.get("plan")!, technical);
+        break;
+      }
+      case "edit.plan.repaired": {
+        ensure("plan");
+        statuses.set("plan", "done");
+        const repairMs = numberOrNull(payload["durationMs"]);
+        const line = repairMs === null ? "edit plan repaired (attempt 2)"
+          : `edit plan repaired (attempt 2, ${repairMs} ms)`;
+        const sink = details.get("plan")!;
+        const attemptLine = sink.indexOf("edit plan repair (attempt 2)");
+        if (attemptLine >= 0) sink[attemptLine] = line;
+        else addDetail(sink, line);
+        break;
+      }
       case "edit.plan.created": {
         ensure("plan");
         statuses.set("plan", "done");
@@ -323,6 +347,30 @@ export function deriveDraftStages(
       case "plan.failed":
         fail("plan", payload);
         break;
+      // M3-05b: one bounded automatic plan repair, driven by real events.
+      case "plan.repair.started": {
+        ensure("plan");
+        statuses.set("plan", "active");
+        attempts.set("plan", (attempts.get("plan") ?? 0) + 1);
+        addDetail(details.get("plan")!, "plan repair (attempt 2)");
+        const reason = stringOrNull(payload["reason"]);
+        if (reason !== null) addDetail(details.get("plan")!, reason);
+        const technical = stringOrNull(payload["detail"]);
+        if (technical !== null) addDetail(details.get("plan")!, technical);
+        break;
+      }
+      case "plan.repaired": {
+        ensure("plan");
+        statuses.set("plan", "done");
+        const repairMs = numberOrNull(payload["durationMs"]);
+        const line = repairMs === null ? "plan repaired (attempt 2)"
+          : `plan repaired (attempt 2, ${repairMs} ms)`;
+        const sink = details.get("plan")!;
+        const attemptLine = sink.indexOf("plan repair (attempt 2)");
+        if (attemptLine >= 0) sink[attemptLine] = line;
+        else addDetail(sink, line);
+        break;
+      }
       case "plan.cancelled":
         ensure("plan");
         statuses.set("plan", "skipped");

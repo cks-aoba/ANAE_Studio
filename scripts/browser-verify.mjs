@@ -342,11 +342,18 @@ async function clickWhenHittable(cdp, selector, { text = null, attempts = 14 } =
 export async function selectTheme(cdp, theme) {
   const current = await evaluate(cdp, "document.documentElement.getAttribute('data-theme')");
   if (current === theme) return;
+  const item = `.lg-menu-item[data-menu-item-id="${theme}"]`;
   await clickSelector(cdp, "#theme-toggle");
-  await waitFor(cdp,
-    `document.querySelector('.lg-menu-item[data-menu-item-id="${theme}"]') !== null`, { timeout: 6000 });
   await sleep(350);
-  await clickSelector(cdp, `.lg-menu-item[data-menu-item-id="${theme}"]`);
+  if (!(await evaluate(cdp, `document.querySelector(${JSON.stringify(item)}) !== null`))) {
+    // A previous selection can leave the sheet open; clicking the trigger then
+    // closed it. Open it again before looking for the item.
+    await clickSelector(cdp, "#theme-toggle");
+    await sleep(350);
+  }
+  await waitFor(cdp, `document.querySelector(${JSON.stringify(item)}) !== null`, { timeout: 6000 });
+  await sleep(250);
+  await clickWhenHittable(cdp, item);
   await waitFor(cdp,
     `document.documentElement.getAttribute('data-theme') === ${JSON.stringify(theme)}`, { timeout: 6000 });
 }
@@ -4602,6 +4609,8 @@ async function startFakeProviderServer() {
     // always scripts these explicitly; an unscripted edit-plan call gets a
     // clarification request (never a fabricated edit).
     editPlanContent: null, editDraftContent: null, editDraftSequence: [],
+    // M3-05b: an optional sequence of plan replies (for failure/repair tests).
+    planSequence: [],
     // Extra delay for structured (non-stream) chat-completion calls; 0 disables.
     structuredDelay: 0,
   };
@@ -4697,7 +4706,10 @@ async function startFakeProviderServer() {
           // A scenario that scripts the graph operations gets a plan derived
           // from them (as the Python fake does); otherwise the plan is derived
           // from the real catalog.
-          const content = state.planContent
+          const sequencedPlan = state.planSequence.length > 0
+            ? state.planSequence.shift()
+            : null;
+          const content = sequencedPlan ?? state.planContent
             ?? (scripted !== null && scripted !== undefined
               ? fakePlanFromOperations(allText, scripted)
               : fakeSoundPlan(allText));
@@ -5498,7 +5510,11 @@ async function scenarioAgentDraft(cdp, context) {
     await rec.run(group, "m3-02.draft-apply",
       "Confirming the draft writes it to the project as one undoable edit", async () => {
         const before = await evaluate(cdp, "window.__migrationState.revision");
-        await clickText(cdp, ".draft-card .mini-btn.primary", "应用到工程");
+        // Scroll the panel to its bottom and hit-test the apply button: the
+        // draft card can extend below the fold, and the composer overlays the
+        // panel's lower edge. A blind coordinate click can then miss.
+        await revealPanelBottom(cdp);
+        await clickWhenHittable(cdp, ".draft-card .mini-btn.primary", { text: "应用到工程" });
         await waitFor(cdp, `window.__migrationState.revision > ${before}`, { timeout: 20_000 });
         const graph = await evaluate(cdp,
           "window.__migrationClient.graph(window.__migrationState.sessionId).then((value) => value.graph)");
@@ -6459,8 +6475,642 @@ async function scenarioSoundPlanning(cdp, context) {
         fake.state.draftContent = null;
         return "shared-path difference shown: badges=" + JSON.stringify(badges);
       });
+    // ===== M3-05b: progress layout, cancel hit, single error, retry =====
+    await rec.run(group, "m3-05b.progress-layout-and-cancel-hit",
+      "Draft progress uses readable rows; timeout/statistics do not crush labels; the cancel button is the real hit target at 1600×900 and 1366×768",
+      async () => {
+        fake.state.structuredDelay = 2500;
+        fake.state.planSequence = [];
+        fake.state.planContent = null;
+        fake.state.draftContent = null;
+        fake.state.draftSequence = [];
+        fake.state.routeContent = JSON.stringify({
+          action: "draft", instruction: "再制作一声金属碰撞", reason: "布局检查",
+        });
+        await clickSelector(cdp, '.dock-right .liquid-tab-hit[data-tab-id="thinking"]');
+        await typeInto(cdp, ".capsule-input", "再制作一声金属碰撞", { enter: true });
+        await waitFor(cdp,
+          `document.querySelector('.draft-progress-card [data-stage="context"]') !== null`,
+          { timeout: 20_000 });
+        // The progress card must actually be inside the scroll viewport (not
+        // merely in the DOM below it) before geometry/hit assertions.
+        await waitFor(cdp, `(() => {
+          const card = document.querySelector(".draft-progress-card");
+          const box = document.querySelector(".thinking-stream");
+          if (card === null || box === null) return false;
+          const c = card.getBoundingClientRect();
+          const b = box.getBoundingClientRect();
+          return c.top >= b.top + 20 && c.bottom <= b.bottom + 1;
+        })()`, { timeout: 15_000 });
+        const probe = () => evaluate(cdp, `(() => {
+          const card = document.querySelector(".draft-progress-card");
+          if (card === null) return null;
+          const head = card.querySelector(".draft-progress-head");
+          const title = card.querySelector(".draft-progress-title");
+          const label = card.querySelector('[data-stage="context"] .stage-label');
+          const meta = card.querySelector('[data-stage="context"] .stage-meta');
+          const detail = card.querySelector('[data-stage="context"] .stage-detail');
+          const cancel = card.querySelector('[data-action="cancel-draft"]');
+          if (head === null || title === null || label === null || cancel === null) return null;
+          const labelRect = label.getBoundingClientRect();
+          const metaRect = meta === null ? null : meta.getBoundingClientRect();
+          const detailRect = detail === null ? null : detail.getBoundingClientRect();
+          const cancelRect = cancel.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            cancelRect.x + cancelRect.width / 2, cancelRect.y + cancelRect.height / 2);
+          const stream = document.querySelector(".thinking-stream");
+          return {
+            titleWidth: title.getBoundingClientRect().width,
+            labelWidth: labelRect.width, labelHeight: labelRect.height,
+            labelLines: label.getClientRects().length,
+            labelFont: parseFloat(getComputedStyle(label).fontSize),
+            metaTop: metaRect === null ? null : metaRect.top,
+            labelBottom: labelRect.bottom,
+            detailTop: detailRect === null ? null : detailRect.top,
+            detailRound: detail === null ? null : detail.textContent.trim(),
+            cancelHittable: hit === cancel || (hit !== null && cancel.contains(hit)),
+            cancelX: Math.round(cancelRect.x), cancelY: Math.round(cancelRect.y),
+            hitTag: hit === null ? null : hit.tagName + "." + String(hit.className || ""),
+            cardRect: [Math.round(card.getBoundingClientRect().top),
+              Math.round(card.getBoundingClientRect().bottom)],
+            boxRect: stream === null ? null
+              : [Math.round(stream.getBoundingClientRect().top),
+                 Math.round(stream.getBoundingClientRect().bottom)],
+            scrollTop: stream === null ? null : Math.round(stream.scrollTop),
+            overflowX: stream === null ? null
+              : stream.scrollWidth > stream.clientWidth + 2,
+          };
+        })()`);
+        const checkLayout = (value, size) => {
+          if (value === null) throw new Error(size + ": progress card disappeared before probing");
+          if (!(value.titleWidth > 60)) throw new Error(size + ": progress title crushed: " + JSON.stringify(value));
+          if (!(value.labelWidth > 60)) throw new Error(size + ": stage label crushed: " + JSON.stringify(value));
+          if (value.labelLines > 2 || value.labelHeight > value.labelFont * 2.6) {
+            throw new Error(size + ": stage label is stacked vertically: " + JSON.stringify(value));
+          }
+          if (value.detailTop !== null && value.metaTop !== null
+              && value.detailTop <= value.metaTop) {
+            throw new Error(size + ": stage detail not on its own row: " + JSON.stringify(value));
+          }
+          if (!value.detailRound || !value.detailRound.includes("modules")) {
+            throw new Error(size + ": context statistics missing: " + JSON.stringify(value));
+          }
+          if (value.overflowX === true) throw new Error(size + ": horizontal overflow in panel");
+          if (!value.cancelHittable) throw new Error(size + ": cancel button is covered: " + JSON.stringify(value));
+        };
+        const setViewport = async (width, height) => {
+          await cdp.send("Emulation.setDeviceMetricsOverride",
+            { width, height, deviceScaleFactor: 1, mobile: false });
+          await sleep(450);
+        };
+        await setViewport(1920, 1080);
+        checkLayout(await probe(), "1920x1080");
+        await setViewport(1600, 900);
+        checkLayout(await probe(), "1600x900");
+        await setViewport(1366, 768);
+        checkLayout(await probe(), "1366x768");
+        await setViewport(1600, 900);
+        await screenshotNamed(cdp, shotsDir, "m3-05b-01-progress-layout");
+        // The hit target must be the button itself, not a sticky sibling.
+        await clickWhenHittable(cdp, '[data-draft-progress] [data-action="cancel-draft"]',
+          { text: "取消" });
+        await waitFor(cdp, `document.querySelector("[data-draft-progress]") === null`,
+          { timeout: 20_000 });
+        await sleep(500);
+        if (await countOf("[data-draft-error]") > 0) {
+          throw new Error("cancelled task unexpectedly showed an error card");
+        }
+        fake.state.structuredDelay = 0;
+        return "labels read horizontally, stats on a second row, cancel hit-tested at 1600x900 and 1366x768; cancelled cleanly";
+      });
+
+    await rec.run(group, "m3-05b.single-error-and-retry",
+      "A failed plan shows one structured error entry with actionable buttons; retry recovers without duplicating the user message",
+      async () => {
+        const invalid = JSON.stringify({
+          summary: "缺字段的计划",
+          plan: { schemaVersion: "1.0",
+            intent: { summary: "缺字段", designType: "oneshot" } },
+        });
+        fake.state.routeContent = JSON.stringify({
+          action: "draft", instruction: "再做一次失败的金属碰撞", reason: "错误展示检查",
+        });
+        fake.state.planSequence = [invalid, invalid];
+        fake.state.planContent = null;
+        fake.state.draftContent = null;
+        fake.state.draftSequence = [];
+        await typeInto(cdp, ".capsule-input", "再做一次失败的金属碰撞", { enter: true });
+        await waitFor(cdp, `document.querySelector("[data-draft-error]") !== null`,
+          { timeout: 40_000 });
+        const state = await evaluate(cdp, `(() => {
+          const card = document.querySelector("[data-draft-error]");
+          const banner = document.querySelector(".error-banner");
+          const retry = card === null ? null : card.querySelector('[data-action="retry-draft"]');
+          const model = card === null ? null : card.querySelector('[data-action="open-model-settings"]');
+          const details = card === null ? null : card.querySelector("[data-draft-error-details]");
+          return {
+            cards: document.querySelectorAll("[data-draft-error]").length,
+            banner: banner === null ? null : (banner.textContent || "").trim(),
+            code: card === null ? null : card.getAttribute("data-error-code"),
+            hasRetry: retry !== null, retryText: retry === null ? null : retry.textContent.trim(),
+            hasModel: model !== null, hasDetails: details !== null,
+            detailText: details === null ? null : details.textContent.replace(/\s+/g, " ").trim(),
+            progress: document.querySelector("[data-draft-progress]") !== null,
+          };
+        })()`);
+        if (state.cards !== 1) throw new Error("expected one error card: " + JSON.stringify(state));
+        if (state.banner !== null) throw new Error("duplicate global error banner: " + JSON.stringify(state));
+        if (state.code !== "PLAN_INVALID") throw new Error("unexpected error code: " + JSON.stringify(state));
+        if (!state.hasRetry || !state.hasModel || !state.hasDetails) {
+          throw new Error("error actions missing: " + JSON.stringify(state));
+        }
+        if (!String(state.detailText).includes("必填")) {
+          throw new Error("host diagnostics missing from details: " + JSON.stringify(state));
+        }
+        if (state.progress) throw new Error("progress card still marked running after failure");
+        await screenshotNamed(cdp, shotsDir, "m3-05b-02-single-error");
+        await selectTheme(cdp, "dark");
+        await screenshotNamed(cdp, shotsDir, "m3-05b-02-single-error-dark");
+        await selectTheme(cdp, "light");
+        // Retry uses the original instruction; a valid plan now succeeds.
+        fake.state.planSequence = [];
+        fake.state.planContent = null;
+        fake.state.draftContent = null;
+        fake.state.draftSequence = [];
+        await clickWhenHittable(cdp, '[data-draft-error] [data-action="retry-draft"]',
+          { text: state.retryText });
+        await waitFor(cdp,
+          `document.querySelector("[data-draft-error]") === null && document.querySelector(".draft-card") !== null`,
+          { timeout: 45_000 });
+        await revealPanelBottom(cdp);
+        await screenshotNamed(cdp, shotsDir, "m3-05b-03-retry-recovered");
+        await clickWhenHittable(cdp, '.draft-card [data-action="discard"]', { text: "丢弃" });
+        await waitFor(cdp, `document.querySelector(".draft-card") === null`, { timeout: 20_000 });
+        return "one error card (PLAN_INVALID + host diagnostics), no duplicate banner, retry produced a draft; request text was reused";
+      });
+
+    await rec.run(group, "m3-05b.zoom-layout",
+      "The 0.9 and 1.5 UI scale settings render the Agent panel without horizontal overflow",
+      async () => {
+        const results = [];
+        for (const scale of [0.9, 1.5]) {
+          await evaluate(cdp, `window.localStorage.setItem("anae.uiScale", ${JSON.stringify(String(scale))})`);
+          await navigate(cdp, base + "/");
+          await waitFor(cdp,
+            "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+            { timeout: 40_000 });
+          await sleep(900);
+          const state = await evaluate(cdp, `(() => {
+            const root = document.documentElement;
+            const dock = document.querySelector(".dock-right");
+            const stream = document.querySelector(".thinking-stream");
+            const rect = dock === null ? null : dock.getBoundingClientRect();
+            return {
+              scale: getComputedStyle(root).getPropertyValue("--anae-ui-scale").trim(),
+              innerWidth: window.innerWidth,
+              scrollWidth: root.scrollWidth,
+              dockRight: rect === null ? null : Math.round(rect.right),
+              streamOverflow: stream === null ? null
+                : stream.scrollWidth > stream.clientWidth + 2,
+            };
+          })()`);
+          if (state.scale !== String(scale)) {
+            throw new Error("ui scale not applied: " + JSON.stringify(state));
+          }
+          if (state.scrollWidth > state.innerWidth + 2
+              || (state.dockRight !== null && state.dockRight > state.innerWidth + 2)
+              || state.streamOverflow === true) {
+            throw new Error("overflow at ui scale " + scale + ": " + JSON.stringify(state));
+          }
+          results.push(`scale ${scale}: dock right ${state.dockRight}`);
+          await screenshotNamed(cdp, shotsDir, `m3-05b-04-scale-${String(scale).replace(".", "_")}`);
+        }
+        await evaluate(cdp, 'window.localStorage.setItem("anae.uiScale", "1.25")');
+        await navigate(cdp, base + "/");
+        await waitFor(cdp,
+          "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+          { timeout: 40_000 });
+        await sleep(700);
+        return results.join("; ") + "; restored 1.25";
+      });
+
   } finally {
     await fake.close();
+  }
+}
+
+async function scenarioRealModel(cdp, context) {
+  // M3-05b opt-in: the real Studio against a configured non-mock Provider.
+  // Never run by default; the fake provider is NOT started or configured here.
+  if (process.env.ANAE_BROWSER_REAL_MODEL !== "1") {
+    throw new Error("real-model browser scenario requires ANAE_BROWSER_REAL_MODEL=1");
+  }
+  const { base } = context;
+  const shotsDir = join(context.workDir, "shots");
+  const rec = context.recorder;
+  const group = "M3-05b 真实模型浏览器验收";
+  const textOf = (selector) => evaluate(cdp, `(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    return element === null ? null : (element.textContent || "").replace(/\\s+/g, " ").trim();
+  })()`);
+  const countOf = (selector) => evaluate(cdp,
+    `document.querySelectorAll(${JSON.stringify(selector)}).length`);
+  const sessionId = () => evaluate(cdp, "window.__migrationState?.sessionId ?? null");
+  const getJson = async (path) => {
+    const response = await fetch(base + path);
+    return response.json();
+  };
+  const projectGraph = async () => {
+    const payload = await getJson("/api/anae/v1/projects/" + (await sessionId()) + "/graph");
+    if (payload.ok !== true) throw new Error("graph API failed: " + JSON.stringify(payload.error));
+    return payload.value.graph;
+  };
+  const projectEdits = async () => {
+    const payload = await getJson("/api/anae/v1/projects/" + (await sessionId()) + "/agent/edits");
+    if (payload.ok !== true) throw new Error("edits API failed: " + JSON.stringify(payload.error));
+    return payload.value.edits;
+  };
+  const projectPlans = async () => {
+    const payload = await getJson("/api/anae/v1/projects/" + (await sessionId()) + "/agent/plans");
+    if (payload.ok !== true) throw new Error("plans API failed: " + JSON.stringify(payload.error));
+    return payload.value.plans;
+  };
+  const wavStats = (buffer) => {
+    let offset = 12;
+    let data = null;
+    let rate = 0;
+    let channels = 0;
+    while (offset + 8 <= buffer.length) {
+      const id = buffer.toString("ascii", offset, offset + 4);
+      const size = buffer.readUInt32LE(offset + 4);
+      if (id === "fmt ") {
+        channels = buffer.readUInt16LE(offset + 10);
+        rate = buffer.readUInt32LE(offset + 12);
+      }
+      if (id === "data") { data = buffer.subarray(offset + 8, offset + 8 + size); break; }
+      offset += 8 + size + (size % 2);
+    }
+    if (data === null || data.length === 0) throw new Error("rendered WAV has no data chunk");
+    let peak = 0;
+    let sum = 0;
+    const count = Math.floor(data.length / 2);
+    for (let index = 0; index < count; index += 1) {
+      const sample = data.readInt16LE(index * 2);
+      peak = Math.max(peak, Math.abs(sample));
+      sum += sample * sample;
+    }
+    return { frames: count, sampleRate: rate, channels, peak,
+      rms: Math.sqrt(sum / Math.max(count, 1)),
+      silent: peak < 32, clipped: peak >= 32767 };
+  };
+  const renderCurrent = async () => {
+    const response = await fetch(
+      base + "/api/anae/v1/projects/" + (await sessionId()) + "/preview",
+      { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ durationSeconds: 1.2, sampleRate: 48000, channels: 1 }) });
+    if (response.status !== 200) throw new Error("render failed: " + response.status);
+    return wavStats(Buffer.from(await response.arrayBuffer()));
+  };
+  const openThinking = async () => {
+    const tab = await evaluate(cdp,
+      `document.querySelector('.dock-right .liquid-tab-hit[data-tab-id="thinking"]') !== null`);
+    if (tab) await clickWhenHittable(cdp, '.dock-right .liquid-tab-hit[data-tab-id="thinking"]');
+  };
+  const expandCode = async (selector) => evaluate(cdp, `(() => {
+    const details = document.querySelector(${JSON.stringify(selector + " details.draft-code")});
+    if (details === null) return null;
+    details.open = true;
+    const text = details.querySelector("pre")?.textContent ?? "";
+    return { chars: text.length, head: text.slice(0, 160), hasAdd: text.includes("graph.add"),
+      hasOutput: text.includes("graph.output") };
+  })()`);
+  const httpLog = [];
+  cdp.on("Network.requestWillBeSent", (params) => {
+    const url = params.request?.url ?? "";
+    if (url.includes("/agent/") || url.includes("/projects/")) {
+      httpLog.push({ method: params.request?.method ?? "?", path: url.replace(base, ""),
+        body: String(params.request?.postData ?? "").slice(0, 240) });
+    }
+  });
+  const dumpPanel = async () => evaluate(cdp, `(() => {
+    const panel = document.querySelector(".thinking-stream");
+    const error = document.querySelector("[data-draft-error]");
+    const cards = [...document.querySelectorAll(".draft-card")].map((card) => ({
+      id: card.dataset.draftId ?? null, applied: card.classList.contains("applied"),
+      edit: card.querySelector("[data-edit-intent]") !== null }));
+    return { cards, error: error === null ? null
+        : (error.textContent || "").replace(/\s+/g, " ").trim().slice(0, 300),
+      progress: document.querySelector("[data-draft-progress]") !== null,
+      input: document.querySelector(".capsule-input")?.value ?? null,
+      users: document.querySelectorAll(".user-bubble").length,
+      panel: panel === null ? null
+        : (panel.textContent || "").replace(/\s+/g, " ").trim().slice(-1200),
+      state: { sessionId: window.__migrationState?.sessionId ?? null,
+        busy: window.__migrationState?.busy ?? null,
+        projectPath: window.__migrationState?.projectPath ?? null } };
+  })()`);
+  const waitForDraftOrReason = async (predicate, timeoutMs, label) => {
+    const deadline = Date.now() + timeoutMs;
+    let state = null;
+    while (Date.now() < deadline) {
+      state = await evaluate(cdp, `(() => {
+        const ok = ${predicate};
+        const error = document.querySelector("[data-draft-error]");
+        return { ok, error: error === null ? null
+          : (error.textContent || "").replace(/\s+/g, " ").trim().slice(0, 300) };
+      })()`);
+      if (state.ok) return;
+      if (state.error !== null) {
+        throw new Error(label + " showed an error card: " + state.error
+          + " | http=" + JSON.stringify(httpLog.slice(-6)));
+      }
+      await sleep(300);
+    }
+    throw new Error(label + " timed out; panel=" + JSON.stringify(await dumpPanel())
+      + " | http=" + JSON.stringify(httpLog.slice(-8)));
+  };
+  let createDraftId = null;
+  let createdGraph = null;
+  let editedGraph = null;
+  try {
+    await navigate(cdp, base + "/");
+    await waitFor(cdp,
+      "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+      { timeout: 40_000 });
+    await sleep(900);
+    // Guard rails: this scenario must never spend the exhausted Qwen quota, and
+    // it must never silently run against the deterministic fake provider.
+    const settings = await getJson("/api/anae/v1/agent/settings");
+    const active = settings.value.profiles.find((item) => item.id === settings.value.activeProfileId);
+    if (active === undefined || active.kind === "mock" || active.hasApiKey !== true) {
+      throw new Error("real-model browser scenario needs an active real Provider with a cached key");
+    }
+    if (String(active.preset).startsWith("qwen")) {
+      throw new Error("active profile is Qwen (quota exhausted); switch Studio to DeepSeek first");
+    }
+    if (active.preset !== "deepseek") {
+      throw new Error("unexpected active preset for this acceptance: " + active.preset);
+    }
+    await openThinking();
+
+    await rec.run(group, "m3-05b.real-create-ui",
+      "Real model: Studio input → plan → SDK draft with code/diff → native preview → apply",
+      async () => {
+        const instruction = "帮我制作一声清脆的金属碰撞音效，具有明显的瞬态和逐渐衰减的金属共鸣。";
+        await typeInto(cdp, ".capsule-input", instruction, { enter: true });
+        await waitFor(cdp, `document.querySelector(".draft-card[data-draft-id]") !== null
+          && document.querySelector(".plan-card[data-sound-plan]") !== null`, { timeout: 180_000 });
+        await sleep(500);
+        await revealPanelBottom(cdp);
+        const plan = await evaluate(cdp, `(() => {
+          const card = document.querySelector(".plan-card[data-sound-plan]");
+          return card === null ? null : { planId: card.dataset.planId ?? null,
+            text: (card.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 500) };
+        })()`);
+        if (plan === null || !String(plan.planId).startsWith("plan-")) {
+          throw new Error("plan card missing/without planId: " + JSON.stringify(plan));
+        }
+        const cardSelector = ".draft-card[data-draft-id]";
+        const draftMeta = await evaluate(cdp, `(() => {
+          const card = document.querySelector(${JSON.stringify(cardSelector)});
+          if (card === null) return null;
+          const diff = card.querySelector(".draft-diff");
+          return { draftId: card.dataset.draftId ?? null,
+            summary: (card.querySelector(".draft-summary")?.textContent ?? "").trim(),
+            diff: diff === null ? "" : (diff.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 500),
+            stages: [...card.querySelectorAll("[data-stage]")].map((item) => item.getAttribute("data-stage")) };
+        })()`);
+        if (draftMeta === null || !String(draftMeta.draftId).startsWith("draft-")) {
+          throw new Error("draft card missing draftId: " + JSON.stringify(draftMeta));
+        }
+        if (draftMeta.summary === "" || draftMeta.diff === "") {
+          throw new Error("draft summary/diff missing: " + JSON.stringify(draftMeta));
+        }
+        const code = await expandCode(cardSelector);
+        if (code === null || code.chars < 200 || !code.hasAdd || !code.hasOutput) {
+          throw new Error("generated Python code missing: " + JSON.stringify(code));
+        }
+        await clickWhenHittable(cdp, `${cardSelector} [data-action="preview"]`, { text: "试听" });
+        await waitFor(cdp, `document.querySelector(${JSON.stringify(cardSelector + " audio[data-draft-preview]")}) !== null
+          && document.querySelector(${JSON.stringify(cardSelector + " [data-preview-error]")}) === null`,
+          { timeout: 40_000 });
+        const audio = await evaluate(cdp,
+          `document.querySelector(${JSON.stringify(cardSelector + " audio[data-draft-preview]")})?.getAttribute("src") ?? null`);
+        if (audio === null || !String(audio).startsWith("blob:")) {
+          throw new Error("native preview audio not attached: " + String(audio));
+        }
+        await clickWhenHittable(cdp, `${cardSelector} [data-action="apply"]`, { text: "应用到工程" });
+        await waitFor(cdp, `document.querySelector(${JSON.stringify(cardSelector + ".applied")}) !== null`,
+          { timeout: 40_000 });
+        await sleep(500);
+        createDraftId = draftMeta.draftId;
+        createdGraph = await projectGraph();
+        if (createdGraph.nodes.length < 2 || createdGraph.output === null || createdGraph.output === undefined) {
+          throw new Error("applied creation graph is incomplete: " + JSON.stringify({
+            nodes: createdGraph.nodes.length, output: createdGraph.output }));
+        }
+        const appliedPlans = await projectPlans();
+        if (!appliedPlans.some((item) => item.status === "applied")) {
+          throw new Error("plan was not marked applied: " + JSON.stringify(appliedPlans.map((p) => p.status)));
+        }
+        await screenshotNamed(cdp, shotsDir, "real-01-created");
+        return `plan ${plan.planId}, draft ${draftMeta.draftId}, ${draftMeta.stages.length} stages, code ${code.chars} chars; `
+          + `${createdGraph.nodes.length} nodes / ${createdGraph.connections.length} wires applied; preview blob attached`;
+      });
+
+    await rec.run(group, "m3-05b.real-edit-ui",
+      "Real model: one local edit → edit card/diff, A/B native audition, apply with scope checks",
+      async () => {
+        const instruction = "保留撞击瞬态，把后面的金属共鸣延长一些。";
+        const before = createdGraph;
+        const editsBefore = (await projectEdits()).length;
+        await typeInto(cdp, ".capsule-input", instruction, { enter: true });
+        await waitForDraftOrReason(
+          'document.querySelector(".draft-card:not(.applied) [data-edit-intent]") !== null',
+          120_000, "real edit draft");
+        await sleep(400);
+        await revealPanelBottom(cdp);
+        const cardSelector = ".draft-card:not(.applied)";
+        const facts = await evaluate(cdp, `(() => {
+          const card = document.querySelector(${JSON.stringify(cardSelector)});
+          if (card === null) return null;
+          const rows = [...card.querySelectorAll("[data-parameter]")].map((row) => ({
+            id: row.getAttribute("data-parameter"),
+            before: (row.querySelector("[data-before]")?.textContent ?? "").trim(),
+            after: (row.querySelector("[data-after]")?.textContent ?? "").trim(),
+          }));
+          return { draftId: card.dataset.draftId ?? null,
+            intent: (card.querySelector("[data-edit-intent]")?.textContent ?? "").trim(),
+            type: (card.querySelector("[data-edit-type]")?.textContent ?? "").trim(),
+            rows, preserve: card.querySelectorAll("[data-preserve-ok]").length,
+            hasImpact: card.querySelector("[data-edit-impact]") !== null,
+            violations: card.querySelectorAll("[data-edit-violations]").length };
+        })()`);
+        if (facts === null || facts.rows.length === 0 || facts.intent === "" || facts.type === "") {
+          throw new Error("edit card facts missing: " + JSON.stringify(facts));
+        }
+        if (facts.rows.some((row) => row.before === "" || row.after === "")) {
+          throw new Error("edit parameter before/after missing: " + JSON.stringify(facts.rows));
+        }
+        if (facts.violations !== 0) throw new Error("unexpected scope violations in the edit card");
+        await clickWhenHittable(cdp, `${cardSelector} [data-action="preview-base"]`);
+        await waitFor(cdp, `document.querySelector(${JSON.stringify(cardSelector + " audio[data-draft-preview]")}) !== null`,
+          { timeout: 40_000 });
+        const baseAudio = await evaluate(cdp,
+          `document.querySelector(${JSON.stringify(cardSelector + " audio[data-draft-preview]")})?.getAttribute("src") ?? null`);
+        await clickWhenHittable(cdp, `${cardSelector} [data-action="preview-candidate"]`);
+        await waitFor(cdp, `(() => {
+          const card = document.querySelector(${JSON.stringify(cardSelector)});
+          if (card === null) return false;
+          return card.querySelector('[data-action="preview-candidate"]')?.classList.contains("active") === true
+            && card.querySelector("audio[data-draft-preview]") !== null
+            && card.querySelector("[data-preview-error]") === null;
+        })()`, { timeout: 40_000 });
+        const candAudio = await evaluate(cdp,
+          `document.querySelector(${JSON.stringify(cardSelector + " audio[data-draft-preview]")})?.getAttribute("src") ?? null`);
+        if (baseAudio === null || candAudio === null || candAudio === baseAudio) {
+          throw new Error("A/B preview did not switch audio sources");
+        }
+        await clickWhenHittable(cdp, `${cardSelector} [data-action="apply"]`, { text: "应用到工程" });
+        await waitFor(cdp, `document.querySelector('.draft-card[data-draft-id="${facts.draftId}"].applied') !== null`,
+          { timeout: 60_000 });
+        await sleep(500);
+        editedGraph = await projectGraph();
+        if (editedGraph.nodes.length !== before.nodes.length) {
+          throw new Error("local edit changed node count: " + before.nodes.length + " -> " + editedGraph.nodes.length);
+        }
+        if (JSON.stringify(editedGraph.connections) !== JSON.stringify(before.connections)) {
+          throw new Error("local edit changed connections unexpectedly");
+        }
+        const beforeNodes = new Map(before.nodes.map((node) => [node.id, node]));
+        const changed = editedGraph.nodes.filter((node) =>
+          JSON.stringify(beforeNodes.get(node.id)) !== JSON.stringify(node)).map((node) => node.id);
+        if (changed.length === 0) throw new Error("local edit applied no graph change");
+        const edits = await projectEdits();
+        if (edits.length !== editsBefore + 1) {
+          throw new Error("edit record not written: " + edits.length + " vs " + (editsBefore + 1));
+        }
+        const record = edits[edits.length - 1];
+        if (record.status !== "applied" || record.scopeCheck?.passed !== true
+          || record.editPlan?.intent?.editType !== "parameter") {
+          throw new Error("applied edit record is incomplete: " + JSON.stringify({
+            status: record.status, scope: record.scopeCheck?.passed,
+            type: record.editPlan?.intent?.editType }));
+        }
+        await screenshotNamed(cdp, shotsDir, "real-02-edited");
+        return `edit ${facts.type}: ${facts.rows.map((row) => `${row.id} ${row.before}→${row.after}`).join(", ")}; `
+          + `preserve ${facts.preserve}; A/B audio switched; changed [${changed.join(", ")}]; scope passed; record applied`;
+      });
+
+    await rec.run(group, "m3-05b.real-save-reopen-ui",
+      "Save and reopen the real project: graph, plan and applied edit record return without a new draft",
+      async () => {
+        const projectFile = "m3-05b-real-" + Date.now() + ".soundgraph";
+        await sleep(400);
+        await evaluate(cdp, `window.__studioSaveProject(${JSON.stringify(projectFile)})`);
+        await waitFor(cdp,
+          `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 40_000 });
+        await waitFor(cdp, "window.__migrationState.busy === false", { timeout: 40_000 });
+        await sleep(700);
+        const savedId = await sessionId();
+        const history = await getJson("/api/anae/v1/projects/" + savedId + "/project-history");
+        if (history.ok !== true || history.value.status.state !== "ok") {
+          throw new Error("history not saved: " + JSON.stringify(history.value?.status));
+        }
+        const savedEdits = history.value.bundle.edits ?? [];
+        if (savedEdits.length !== 1 || savedEdits[0].status !== "applied") {
+          throw new Error("saved edit records: " + JSON.stringify(savedEdits.map((item) => item.status)));
+        }
+        const before = await projectGraph();
+        const url = await evaluate(cdp, "window.location.href");
+        await navigate(cdp, url);
+        await waitFor(cdp,
+          "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+          { timeout: 40_000 });
+        await waitFor(cdp,
+          `window.__migrationState.projectPath?.endsWith(${JSON.stringify(projectFile)})`,
+          { timeout: 40_000 });
+        await sleep(900);
+        const after = await projectGraph();
+        if (JSON.stringify(after) !== JSON.stringify(before)) {
+          throw new Error("reopened graph differs from the saved graph");
+        }
+        const reopenedId = await sessionId();
+        const edits = await getJson("/api/anae/v1/projects/" + reopenedId + "/agent/edits");
+        if (edits.ok !== true || edits.value.edits.length !== 1
+          || edits.value.edits[0].status !== "applied") {
+          throw new Error("reopened edit history lost: " + JSON.stringify(edits.value?.edits?.length));
+        }
+        const plans = await getJson("/api/anae/v1/projects/" + reopenedId + "/agent/plans");
+        if (plans.ok !== true || plans.value.plans.length === 0) {
+          throw new Error("reopened original plan lost");
+        }
+        if (await countOf(".draft-card:not(.applied)") !== 0) {
+          throw new Error("reopen unexpectedly restored an unapplied draft");
+        }
+        editedGraph = after;
+        await screenshotNamed(cdp, shotsDir, "real-03-reopened");
+        return `${after.nodes.length} nodes / ${after.connections.length} wires identical after reopen; 1 applied edit + `
+          + `${plans.value.plans.length} plan restored; no pending draft`;
+      });
+
+    await rec.run(group, "m3-05b.real-nonpreset-ui",
+      "Real model: a non-preset sci-fi confirmation request creates and applies a different sound",
+      async () => {
+        await navigate(cdp, base + "/");
+        await waitFor(cdp,
+          "window.__migrationState !== undefined && window.__migrationState.sessionId !== null",
+          { timeout: 40_000 });
+        await sleep(900);
+        await openThinking();
+        const instruction = "制作一个短促、柔和、有轻微上扬音高的科幻界面确认音，避免尖锐刺耳。";
+        await typeInto(cdp, ".capsule-input", instruction, { enter: true });
+        await waitForDraftOrReason(
+          'document.querySelector(".draft-card[data-draft-id]") !== null',
+          120_000, "real non-preset draft");
+        await sleep(500);
+        await revealPanelBottom(cdp);
+        const cardSelector = ".draft-card[data-draft-id]";
+        const meta = await evaluate(cdp, `(() => {
+          const card = document.querySelector(${JSON.stringify(cardSelector)});
+          return card === null ? null : { draftId: card.dataset.draftId ?? null,
+            summary: (card.querySelector(".draft-summary")?.textContent ?? "").trim(),
+            diff: (card.querySelector(".draft-diff")?.textContent ?? "").replace(/\\s+/g, " ").trim().slice(0, 400) };
+        })()`);
+        if (meta === null || meta.summary === "") throw new Error("non-preset draft card missing");
+        const code = await expandCode(cardSelector);
+        if (code === null || code.chars < 150 || !code.hasAdd || !code.hasOutput) {
+          throw new Error("non-preset generated code missing: " + JSON.stringify(code));
+        }
+        await clickWhenHittable(cdp, `${cardSelector} [data-action="preview"]`, { text: "试听" });
+        await waitFor(cdp, `document.querySelector(${JSON.stringify(cardSelector + " audio[data-draft-preview]")}) !== null`,
+          { timeout: 40_000 });
+        await clickWhenHittable(cdp, `${cardSelector} [data-action="apply"]`, { text: "应用到工程" });
+        await waitFor(cdp, `document.querySelector(${JSON.stringify(cardSelector + ".applied")}) !== null`,
+          { timeout: 40_000 });
+        await sleep(600);
+        const graph = await projectGraph();
+        if (graph.nodes.length < 2 || graph.output === null || graph.output === undefined) {
+          throw new Error("non-preset applied graph incomplete: " + JSON.stringify({
+            nodes: graph.nodes.length, output: graph.output }));
+        }
+        const stats = await renderCurrent();
+        if (stats.silent || stats.clipped) {
+          throw new Error("non-preset render is silent/clipped: " + JSON.stringify(stats));
+        }
+        const plan = await evaluate(cdp, `(() => {
+          const card = document.querySelector(".plan-card[data-sound-plan]");
+          return card === null ? null : { planId: card.dataset.planId ?? null,
+            text: (card.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 300) };
+        })()`);
+        await screenshotNamed(cdp, shotsDir, "real-04-nonpreset");
+        return `draft ${meta.draftId}, summary "${meta.summary.slice(0, 80)}"; `
+          + `${graph.nodes.length} nodes; render ${stats.frames} frames @ ${stats.sampleRate} Hz, `
+          + `peak ${stats.peak} (rms ${stats.rms.toFixed(1)}), not silent/clipped`;
+      });
+  } finally {
+    // No fake provider to close; the real service is owned by the caller.
   }
 }
 
@@ -7730,7 +8380,12 @@ async function scenarioIterativeEditing(cdp, context) {
         ]);
         await typeInto(cdp, ".capsule-input", "把高频层音量调到 0.55。", { enter: true });
         await waitFor(cdp, `document.querySelector(".draft-progress-card .stop-run") !== null`, { timeout: 20_000 });
+        await waitFor(cdp, `document.querySelector(".canvas-viewport.agent-active") !== null
+          && document.querySelector(".agent-empty") === null
+          && document.querySelector(".draft-progress-card .stage-active") !== null`, { timeout: 2500 });
+        await screenshotNamed(cdp, shotsDir, "editing-active");
         await clickWhenHittable(cdp, ".draft-progress-card .stop-run", { text: "取消" });
+        await waitFor(cdp, `document.querySelector(".canvas-viewport.agent-active") === null`, { timeout: 8000 });
         await waitFor(cdp, `document.querySelector(".draft-progress-card") === null`, { timeout: 20_000 });
         await sleep(1500);
         fake.state.structuredDelay = 0;
@@ -8057,6 +8712,7 @@ const isolatedScenarios = {
   "agent-draft": scenarioAgentDraft,
   "sound-planning": scenarioSoundPlanning,
   "iterative-editing": scenarioIterativeEditing,
+  "real-model": scenarioRealModel,
   };
   const knownScenarios = ["smoke", "studio", "ui", "all", ...Object.keys(isolatedScenarios)];
   if (!knownScenarios.includes(scenario)) {
@@ -8081,6 +8737,14 @@ const isolatedScenarios = {
   try {
     const { cdp } = await openPage(browser, { width, height });
     await cdp.send("Network.enable").catch(() => null);
+    // The Studio links Google Fonts in its HTML. In an offline/restricted CI
+    // network that stylesheet can stall document.readyState for minutes, which
+    // is unrelated to the product under test. Fail those requests fast so the
+    // page uses the system font fallback; console/network tracking still notes
+    // nothing because blocked requests are not surfaced as failures.
+    await cdp.send("Network.setBlockedURLs", {
+      urls: ["*://fonts.googleapis.com/*", "*://fonts.gstatic.com/*"],
+    }).catch(() => null);
     await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: join(out, "downloads") }).catch(() => null);
     const consoleEntries = await collectConsole(cdp);
     const requestBodies = new Map();
@@ -8100,7 +8764,8 @@ const isolatedScenarios = {
       }
     });
     cdp.on("Network.loadingFailed", (params) => {
-      if (params.canceled) return;
+      // Deliberately blocked third-party font requests are not product errors.
+      if (params.canceled || params.blockedReason) return;
       networkErrors.push({ requestId: params.requestId, error: params.errorText, type: params.type });
     });
 
@@ -8141,7 +8806,14 @@ const isolatedScenarios = {
           uniqueScenarios.push(name);
         }
       }
-      const isolatedNames = scenario === "all" ? uniqueScenarios : [scenario];
+      // The real-model scenario spends real quota and must be opted into explicitly.
+  const realModel = scenario === "real-model";
+  if (realModel && process.env.ANAE_BROWSER_REAL_MODEL !== "1") {
+    throw new Error("use --scenario real-model with ANAE_BROWSER_REAL_MODEL=1");
+  }
+  const isolatedNames = scenario === "all"
+    ? uniqueScenarios.filter((name) => name !== "real-model")
+    : [scenario];
       for (const name of isolatedNames) {
         const run = isolatedScenarios[name];
         if (run === undefined) continue;

@@ -256,3 +256,11 @@ DPAPI-protected profile file.
 `EDIT_SHARED_IMPACT_*` 等在任务流中以 `draft.failed.error.code` 返回，同步路由返回 422
 （`EDIT_LOCKED`/`EDIT_UNSUPPORTED_VERSION` 等按 `STATUS` 映射）。跨工程访问其它会话的
 `draftId`/`editId` 返回 404；`draft`/`edit` 记录始终绑定 `sessionId`。
+
+## M3-05b 真实模型与错误反馈（加性）
+
+- Agent 结构化阶段默认关闭思考、按 preset 使用 JSON 模式、按阶段设置 maxTokens/超时；字段与默认值见 [agent-model-provider.md](agent-model-provider.md) §2.1。
+- 新增 Provider 错误码 `EMPTY_CONTENT`（502，可重试，`detail` 仅脱敏事实）；等待响应超时为 `READ_TIMEOUT`（504），不再误报 `CONNECT_TIMEOUT`。
+- 草稿任务事件新增 `plan.repair.started`、`plan.repaired`、`plan.failed`；`model.completed` 新增 `finishReason`、`reasoningChars`（仅计数）。计划阶段最多 2 次调用（首轮 + 1 次自动修复），修复后仍完整校验；失败不写工程。字段与顺序见 [agent-execution-events.md](agent-execution-events.md) §5.3.1。
+- 草稿失败响应/终态事件的 `error` 可带 `detail`（脱敏），并区分 `PLAN_EMPTY_CONTENT`、`PLAN_JSON_MISSING`、`PLAN_JSON_INVALID`、`PLAN_NOT_OBJECT`、`PLAN_WRONG_KIND`、`PLAN_INVALID`、`EDIT_PLAN_*`、`DRAFT_VALIDATION_FAILED`、`DRAFT_REPAIR_BUDGET_EXHAUSTED` 等代码；`retryable` 供 UI 决定操作，不改变既有 HTTP 状态映射。
+- 计划/编辑计划/草稿的 `model.params` 增加 `thinking`、`thinkingSource`、`timeoutMs`、`timeoutSource`、`jsonMode`；`maxTokensSource` 可为 `default-thinking`（加性字段，旧响应仍合法）。

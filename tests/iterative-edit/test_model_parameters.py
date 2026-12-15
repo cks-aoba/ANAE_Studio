@@ -41,9 +41,17 @@ class ResolverUnitTest(unittest.TestCase):
         router = model_params.resolve_model_parameters(Options(), "router")
         self.assertEqual((router["maxTokens"], router["temperature"]), (600, 0.0))
         edit_plan = model_params.resolve_model_parameters(Options(), "edit-plan")
-        self.assertEqual((edit_plan["maxTokens"], edit_plan["temperature"]), (2400, 0.1))
+        self.assertEqual((edit_plan["maxTokens"], edit_plan["temperature"]), (3000, 0.1))
         generate = model_params.resolve_model_parameters(Options(), "generate")
         self.assertEqual((generate["maxTokens"], generate["temperature"]), (6000, 0.2))
+        # M3-05b: structured JSON tasks default to thinking off + JSON mode,
+        # with a stage timeout; the user's explicit thinking setting wins.
+        for resolved in (plan, router, edit_plan, generate):
+            self.assertFalse(resolved["thinking"])
+            self.assertEqual(resolved["thinkingSource"], "default")
+            self.assertTrue(resolved["jsonMode"])
+            self.assertGreaterEqual(resolved["timeoutMs"], 30_000)
+            self.assertEqual(resolved["timeoutSource"], "default")
 
     def test_profile_settings_win_over_defaults(self) -> None:
         class Options:
@@ -83,6 +91,47 @@ class ResolverUnitTest(unittest.TestCase):
         self.assertIn("maxTokens", edit_plan["clamped"])
         self.assertIn("temperature", edit_plan["clamped"])
 
+    def test_explicit_thinking_gets_a_larger_plan_budget_and_timeout(self) -> None:
+        class Thinking:
+            temperature = None
+            top_p = None
+            max_output_tokens = None
+            thinking = True
+            timeout_ms = None
+
+        plan = model_params.resolve_model_parameters(Thinking(), "plan")
+        self.assertTrue(plan["thinking"])
+        self.assertEqual(plan["thinkingSource"], "profile")
+        self.assertEqual(plan["maxTokens"], 8192)
+        self.assertEqual(plan["timeoutMs"], 300_000)
+        self.assertEqual(plan["maxTokensSource"], "default-thinking")
+
+        class ProfileBudget:
+            temperature = None
+            top_p = None
+            max_output_tokens = 2048
+            thinking = True
+            timeout_ms = 45_000
+
+        capped = model_params.resolve_model_parameters(ProfileBudget(), "plan")
+        self.assertEqual(capped["maxTokens"], 2048)
+        self.assertEqual(capped["timeoutMs"], 45_000)
+        self.assertEqual(capped["maxTokensSource"], "profile")
+        self.assertEqual(capped["timeoutSource"], "profile")
+
+    def test_explicit_thinking_false_is_honoured(self) -> None:
+        class NoThinking:
+            temperature = None
+            top_p = None
+            max_output_tokens = None
+            thinking = False
+            timeout_ms = None
+
+        plan = model_params.resolve_model_parameters(NoThinking(), "plan")
+        self.assertFalse(plan["thinking"])
+        self.assertEqual(plan["thinkingSource"], "profile")
+        self.assertEqual(plan["maxTokens"], 4096)
+
     def test_unknown_stage_falls_back_to_generate(self) -> None:
         resolved = model_params.resolve_model_parameters({}, "no-such-stage")
         self.assertEqual(resolved["stage"], "generate")
@@ -95,7 +144,7 @@ class LiveParameterPrecedenceTest(unittest.TestCase):
         cls.service = LiveAgentService().start()
         cls.client = cls.service.client
         cls.service.configure_profile(
-            cls.fake.base_url, model="fake-chat",
+            cls.fake.base_url, model="fake-chat", preset="qwen-beijing",
             options={"temperature": 0.85, "maxOutputTokens": 1111, "topP": 0.35})
 
     @classmethod
@@ -165,12 +214,19 @@ class LiveParameterPrecedenceTest(unittest.TestCase):
             self.assertEqual(body["max_tokens"], self.profile_options["maxOutputTokens"],
                              name)
             self.assertEqual(body["top_p"], self.profile_options["topP"], name)
+            # qwen-beijing supports JSON mode + the thinking switch; the user
+            # did not enable thinking, so structured JSON tasks send it off.
+            self.assertEqual(body["response_format"], {"type": "json_object"}, name)
+            self.assertIs(body["enable_thinking"], False, name)
         # The plan reports the resolved parameters it was produced with.
         plan_event = event_of(events, "plan.created")["payload"]["plan"]
         self.assertEqual(plan_event["model"]["params"]["maxTokens"],
                          self.profile_options["maxOutputTokens"])
         self.assertEqual(plan_event["model"]["params"]["maxTokensSource"], "profile")
         self.assertEqual(plan_event["model"]["params"]["temperature"], 0.85)
+        self.assertFalse(plan_event["model"]["params"]["thinking"])
+        self.assertEqual(plan_event["model"]["params"]["timeoutMs"], 180_000)
+        self.assertTrue(plan_event["model"]["params"]["jsonMode"])
         self.assertEqual(draft["execution"]["planning"]["params"]["maxTokens"],
                          self.profile_options["maxOutputTokens"])
         self.assertEqual(draft["execution"]["generation"]["params"]["temperature"], 0.85)
@@ -200,6 +256,8 @@ class LiveParameterPrecedenceTest(unittest.TestCase):
             body = edit_seen[name]["body"]
             self.assertEqual(body["temperature"], 0.85, name)
             self.assertEqual(body["max_tokens"], 1111, name)
+            self.assertEqual(body["response_format"], {"type": "json_object"}, name)
+            self.assertIs(body["enable_thinking"], False, name)
         edit_plan_event = event_of(edit_events, "edit.plan.created")["payload"]
         self.assertEqual(edit_plan_event["editPlan"]["model"]["params"]["temperature"],
                          0.85)
@@ -218,6 +276,8 @@ class LiveParameterPrecedenceTest(unittest.TestCase):
         self.assertEqual(router["temperature"], 0.85)
         self.assertEqual(router["max_tokens"], 1111)
         self.assertEqual(router["top_p"], 0.35)
+        self.assertEqual(router["response_format"], {"type": "json_object"})
+        self.assertIs(router["enable_thinking"], False)
 
     def test_chat_stream_keeps_profile_settings(self) -> None:
         conversation = self.client.post("/api/anae/v1/agent/conversations",

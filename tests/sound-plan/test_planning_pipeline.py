@@ -376,12 +376,15 @@ class PlanDrivenPipelineTest(unittest.TestCase):
     def test_invalid_plan_fails_before_any_graph_write(self) -> None:
         broken = metal_plan()
         broken["layers"][1]["nodes"][0]["parameters"]["frequency"] = 9000
-        self.fake.plans = [plan_reply(broken)]
+        # M3-05b: one bounded repair attempt; both replies are invalid, so the
+        # plan is still refused and nothing is generated or written.
+        self.fake.plans = [plan_reply(broken), plan_reply(broken)]
         self.fake.contents = [json.dumps({"summary": "x",
                                          "operations": metal_operations()})]
         before = self.revision()
         events = self.start_task()
         kinds = types_of(events)
+        self.assertIn("plan.repair.started", kinds)
         self.assertIn("plan.failed", kinds)
         self.assertNotIn("plan.created", kinds)
         self.assertNotIn("execution.started", kinds)
@@ -392,8 +395,8 @@ class PlanDrivenPipelineTest(unittest.TestCase):
         self.assertEqual(self.graph()["nodes"], [])
 
     def test_unknown_plan_version_is_rejected(self) -> None:
-        self.fake.plans = [plan_reply({"schemaVersion": "2.0", "intent": {},
-                                       "layers": []})]
+        bad = plan_reply({"schemaVersion": "2.0", "intent": {}, "layers": []})
+        self.fake.plans = [bad, bad]
         self.fake.contents = []
         events = self.start_task()
         kinds = types_of(events)
@@ -403,10 +406,12 @@ class PlanDrivenPipelineTest(unittest.TestCase):
         self.assertIn("PLAN_", failed["payload"]["error"]["code"])
 
     def test_malformed_json_reply_is_not_a_plan(self) -> None:
-        self.fake.plans = ["这不是 JSON，只是一段解释文字。"]
+        self.fake.plans = ["这不是 JSON，只是一段解释文字。",
+                           "这仍然不是 JSON。"]
         self.fake.contents = []
         events = self.start_task()
         self.assertNotIn("plan.created", types_of(events))
+        self.assertIn("plan.repair.started", types_of(events))
         self.assertIn("plan.failed", types_of(events))
 
     def test_plan_needing_locked_content_is_refused(self) -> None:

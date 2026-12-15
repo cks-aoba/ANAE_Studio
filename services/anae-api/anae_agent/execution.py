@@ -424,13 +424,14 @@ class ExecutionService:
 
         if parsed.get("schema") != "anae-execution/1" or parsed.get("taskId") != task_id:
             return fail("EXECUTION_RESULT_INVALID", "执行结果与任务不匹配。")
-        if parsed.get("status") != "ok":
-            return fail("EXECUTION_RESULT_INVALID", "执行进程返回了失败状态。")
+        # Reproduce a failed transaction on the host to recover trusted diagnostics.
+        child_failed = parsed.get("status") == "failed"
+        if not child_failed and parsed.get("status") != "ok":
+            return fail("EXECUTION_RESULT_INVALID", "执行状态无效。")
         revision = parsed.get("revision")
         graph = parsed.get("graph")
         document = parsed.get("document")
-        if not isinstance(revision, Mapping) or not isinstance(graph, Mapping) \
-                or not isinstance(document, Mapping):
+        if not child_failed and not all(isinstance(item, Mapping) for item in (revision, graph, document)):
             return fail("EXECUTION_RESULT_INVALID", "执行结果缺少图或修订信息。")
         # Re-run the allowed operations through the host SDK: this is the
         # authoritative build. The child graph must be byte-identical (canonical
@@ -459,6 +460,8 @@ class ExecutionService:
                     isolation=self.capability().to_dict(), operations=list(operations),
                     diagnostics=diagnostics, stop_reason=STOP_VALIDATION)
                 return outcome
+            if child_failed:
+                return fail("EXECUTION_RESULT_INVALID", "隔离进程失败，宿主未复现该错误。")
             host_graph = session.read_graph()
             host_document = session.read_document()
             host_revision = session.revision()

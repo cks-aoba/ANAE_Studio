@@ -55,6 +55,12 @@ _FINISH_REASONS = {
     "tool_calls": "tool_calls", "function_call": "tool_calls",
 }
 
+#: Presets whose Chat Completions endpoint documents ``response_format``.
+#: The host only *asks* for JSON mode for structured stages; a preset that is
+#: not listed here simply receives no such field (the prompt still demands JSON
+#: and the host still validates the parsed body).
+JSON_MODE_PRESETS = frozenset({"openai", "qwen", "qwen-beijing", "deepseek"})
+
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Never follow a redirect: the credential target must stay fixed."""
@@ -74,6 +80,7 @@ class OpenAICompatibleProvider:
         self.kind = kind
         self.preset = preset
         self.thinking = thinking
+        self._json_mode = preset in JSON_MODE_PRESETS
         self._api_key = api_key or ""
         self.model = model or ""
         self._timeout_ms = max(1000, min(600_000, int(timeout_ms or DEFAULT_TIMEOUT_MS)))
@@ -88,7 +95,7 @@ class OpenAICompatibleProvider:
         return ModelCapabilities(
             streaming=True,
             tools=False,
-            json_mode=False,
+            json_mode=self._json_mode,
             usage_reporting=True,
             model_listing=True,
             reasoning=True,
@@ -186,14 +193,29 @@ class OpenAICompatibleProvider:
                 message.get("content") if isinstance(message, dict) else None)
             reasoning = self._reasoning_text(message) if isinstance(message, dict) else ""
             finish = self._finish_reason(choice.get("finish_reason") if isinstance(choice, dict) else None)
-            if (content is None or content == "") and reasoning == "" and finish == "length":
+            if (content is None or content.strip() == "") and finish == "length":
+                raise AgentError(
+                    "EMPTY_CONTENT",
+                    "模型在输出正文前达到输出长度上限（finish_reason=length），"
+                    "token 可能消耗在内部思考过程；请关闭深度思考或增大输出上限。",
+                    detail=("finish_reason=length;empty_content;"
+                            f"reasoning_chars={len(reasoning)};"
+                            f"completion_tokens={None if body.get('usage') is None else body['usage'].get('completion_tokens')}"),
+                )
+            if content is None or content.strip() == "":
+                if reasoning:
+                    raise AgentError(
+                        "EMPTY_CONTENT",
+                        "模型只返回了思考过程，没有可用于声音设计的正式回答正文。"
+                        "重试时建议关闭深度思考，或检查该模型的服务端配置。",
+                        detail=("finish_reason=" + str(finish) + ";content=empty;"
+                                f"reasoning_chars={len(reasoning)}"),
+                    )
                 raise AgentError(
                     "INVALID_RESPONSE",
-                    "模型在输出正文前达到输出长度上限（finish_reason=length），可能将 token 消耗在内部思考过程，请调大输出上限或关闭深度思考。",
-                    detail="finish_reason=length;empty_content",
+                    "模型响应没有 assistant content（正文为空）。",
+                    detail=f"finish_reason={finish};content={type(content).__name__}",
                 )
-            if content is None and reasoning == "":
-                raise AgentError("INVALID_RESPONSE", "模型响应缺少 assistant content。")
             usage = self._usage(body.get("usage"))
             return ModelResponse(
                 model=str(body.get("model") or request.model),
@@ -397,7 +419,7 @@ class OpenAICompatibleProvider:
             payload["top_p"] = float(request.top_p)
         if request.max_tokens is not None:
             payload["max_tokens"] = int(request.max_tokens)
-        if request.response_format is not None:
+        if request.response_format is not None and self._json_mode:
             payload["response_format"] = request.response_format
         # Service-specific request fields are sent only for the presets that
         # document them, never guessed for arbitrary compatible endpoints.
@@ -467,8 +489,12 @@ class OpenAICompatibleProvider:
         except urllib.error.URLError as error:
             raise self._network_error(error.reason) from None
         except (TimeoutError, socket.timeout):
-            raise AgentError("CONNECT_TIMEOUT",
-                             "连接模型服务超时，请检查地址与网络。") from None
+            seconds = max(1, int(round(timeout)))
+            raise AgentError(
+                "READ_TIMEOUT",
+                f"等待模型响应超时（约 {seconds} 秒）：模型仍在思考或网络较慢。"
+                "可重试；若启用了深度思考，请关闭或增大超时/输出上限。",
+                detail=f"{context or 'request'};timeout_ms={int(timeout * 1000)}") from None
         except (ConnectionError, OSError) as error:
             raise AgentError("PROVIDER_UNREACHABLE",
                              "无法连接模型服务，请检查地址、端口和本地服务状态。",

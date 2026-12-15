@@ -263,6 +263,8 @@ class FakeModelServer:
         self.edit_contents: List[str] = []
         self.edit_content: Optional[str] = None
         self.usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        #: When ``scenario == "raw_payload"`` this exact JSON body is returned.
+        self.response_payload: Optional[Dict[str, Any]] = None
         self.redirect_target: Optional[str] = None
         self.stream_pieces = ["Hello", " from", " the", " fake", " model."]
         self.lock = threading.Lock()
@@ -419,6 +421,12 @@ class FakeModelServer:
                     return
                 if scenario == "no_choices":
                     self._json(200, {"model": "fake-chat", "choices": []})
+                    return
+                if scenario == "raw_payload":
+                    if fake.response_payload is None:
+                        self._json(500, {"error": {"message": "no raw payload scripted"}})
+                        return
+                    self._json(200, fake.response_payload)
                     return
                 if scenario == "thinking_length_cutoff":
                     # Simulates reasoning models (e.g. Gemini thinking / o-series)

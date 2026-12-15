@@ -1,3 +1,19 @@
+# 2026-12-15 · M3-05b 真实模型生成与错误反馈（Programmer 自测；DeepSeek 真实验收通过，Qwen 额度耗尽）
+
+2026-12-15 · M3-05c 洗衣机真实生成与局部编辑通过，待用户听评。DeepSeek 通过独立加密配置副本运行，原 5199 保留。最终 8 秒、18 节点 16 连线，四声层，水声增益 0.16→0.14，保存重开一致。电机两路先混音后滤波，与计划直连有差异，保留 partial。
+
+基线 9345945，沿用 `feat/m3-05-iterative-editing`，未提交、未推送、未切换分支、未占用 5199、未触碰 `work/tl-05*`，未进入 M3-06。报告：[m3-05b-real-model.md](development/m3-05b-real-model.md)。
+
+- **真实根因**：当前配置 `options` 全空，混合推理模型默认思考开启；`max_tokens` 不限制思考链，单次计划 194,483 ms、`finish_reason=length`、content 截断（12,162 字符）/reasoning 22,372 字符；等待响应超时又被误标 `CONNECT_TIMEOUT`。计划提示词缺少精确字段表/范围摘要，模型自造字段或越界（`decay=1.6`、`frequency=4800`），生成还把逻辑声层当工程 layer。
+- **修复**：`model_params`/`service`/provider 增加结构化阶段策略（思考默认关、JSON 模式仅文档 preset、阶段 maxTokens/超时、`READ_TIMEOUT`、`EMPTY_CONTENT`）；`planning` 增加字段表/示例/范围摘要/工程 layer 规则；计划阶段 Provider 错误 → `plan.failed`，解析/校验/空正文 → 最多 1 次自动修复（`plan.repair.*`）；生成保持独立有限修复。`model.completed` 增加 `finishReason`/`reasoningChars`。
+- **UI**：进度卡 `flex:0 0 auto` + 网格行 + 第二行统计，修复 25 px 压缩与竖排；阶段变化不重复滚动、窗口缩放重新定位，取消按钮真实命中；草稿失败只写单一错误入口，按原因给重试/模型设置/详情；计划错误不显示「修正并重新生成」；四语资源补齐。
+- **真实证据**（`work/m3-05b/real/20261215-105433/`）：创建任务 4 次请求（路由 1,454 ms；计划 24,140 ms 失败→修复 18,766 ms 通过；生成 11,125 ms 首轮通过），25,448 total tokens；计划 3 层/9 节点/11 连线；候选/渲染 48 kHz 单声道 1.2 s，峰值 10,015、RMS 999.1、前段 1,547.5、尾部 36.2，非静音/无削波/衰减；试听与渲染指标一致；应用图与代码（1,592 字符/21 操作）已落盘。
+- **Qwen 边界**：额度耗尽后按用户要求停止全部 Qwen 调用；Qwen 未做最终提示词/修复后版本的完整复测（仅根因复现与修复后部分创建）。
+- **DeepSeek 完整真实验收（用户 15:47 在 Studio 新增 DeepSeek profile）**：`profile-7b6e1fd7bf` / Deepseek / `preset=deepseek` / `https://api.deepseek.com/v1` / `deepseek-flash`；副本 `work/m3-05b/settings-deepseek.json`。微探针 234 ms / `stop` / 49 tokens / JSON 模式+思考关闭被接受。最终 HTTP 验收（`work/m3-05b/real/20261215-164827/`）：9 次请求（3 路由 + 6 模型）42,817 tokens，全部 `finish_reason=stop`、`reasoningChars=0`；创建 6 节点/7 连线（峰值 2698、RMS 253.06、前段 387.70、尾部 1.32），编辑仅 `metal-high-res/low-res.decay` 0.6→0.9 / 0.8→1.1（sharedImpact 声明 `affectsLayerIds=[impact, own]`，尾部 1.32→6.24），非预设 520→585 Hz 上扬包络 / 三角波+低通+增益+混响+限幅 6 节点（峰值 15,608、RMS 3,121、尾部 1.83）；保存重开图/计划一致；第二次连续编辑（`real/20261215-165100-edit/`）gain 0.45→0.4，累计 2 条 applied。真实浏览器 `real-model` 4/4（create/edit/save-reopen/nonpreset，`work/m3-05b/real-browser5/`，4 截图）；opt-in 真实测试 1/1（6 次调用 39,804 tokens，`real-model-test/20261215-164936/`）。
+- **真实验收中新增并修复的问题**：DeepSeek 首轮出现 `intent.assumptionsNote`、relations 自引用/指向共享节点、`expectedChanges` 字符串数组、`assumptions[].value` 数字、preserve 写工程层/与目标冲突、跨声层 sharedImpact 漏声明、非预设复用 `sine-1` 导致生成冲突。修复：字段表/relations/既有节点 id 规则、`PLAN_NODE_ID_CONFLICT`、共享影响提示（真实连线+已应用计划映射）、编辑计划一次有界修复、`EDIT_SHARED_IMPACT_UNDECLARED` 精确应补对象、preserve 约束；确定性测试覆盖。最终运行上述路径均首轮通过。
+- **验证**：Python 13 组 1188 运行/1185 通过/3 跳过（iterative-edit 108、sound-plan 135、agent-provider 84 等；另 opt-in 真实测试 1/1 实跑）；Node 871/871；`vue-tsc`、`npm run build`、`git diff --check` 通过；浏览器 agent 26/26、agent-draft 12/12、sound-planning 13/13（含 M3-05b 3 项）、iterative-editing 22/22（各 +1 环境项），真实 real-model 4/4；0 非预期错误，确定性预期 422/404/409 各 1；截图 13/7/13/30 + 真实 4。I-035/I-036/I-038 已修复，I-037 已缓解。
+- **未验证**：Qwen 最终完整复测（额度）；真实 429/超时/空正文/取消、真实结构编辑（增删节点/连线）与澄清、超过 2 次连续局部编辑的更多轮次；人工听评。
+
 # 2026-12-15 · M3-05a 联合技术验收通过
 
 基线 b32e454 加交付。清空后重存仍为零，后续模型请求无清除、丢弃 ID。Python 11 组 1127 运行、1126 通过、1 跳过，Node 868 通过，构建通过。浏览器编辑 1600×900 为 22/23（I-035），1920×1080 为 23/23。agent 27/27、agent-draft 13/13、sound-planning 11/11、audio 4/4，含环境检查。模拟 Provider 配合真实 SDK 与原生引擎。真实模型及人工听评未验证。证据 work/tl-05a-review/。

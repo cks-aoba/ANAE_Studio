@@ -359,4 +359,43 @@ UI 拿到真实单位与当前值），`model.params` 写入计划/编辑计划/
 
 ## I-035 · P2 · 取消按钮在历史栏下被遮挡
 
-2026-12-15 独立复验。1600×900 连续编辑后 m3-05a.cancel-edit-task 点击中心命中 BUTTON.history-toggle，取消按钮纵向范围 127–158，面板从 139 开始。1920×1080 复跑成功，取消未写入。待区分滚动定位与实际遮挡，检查吸顶栏和滚动留白，保留真实点击断言。证据 work/tl-05a-review/。
+状态：**已修复（M3-05b，待 Tech Leader 复验）**。
+
+原复现：2026-12-15 独立复验，1600×900 连续编辑后 m3-05a.cancel-edit-task 点击中心命中 BUTTON.history-toggle，取消按钮纵向范围 127–158，面板从 139 开始；1920×1080 复跑成功。证据 work/tl-05a-review/。
+
+根因（M3-05b 实测）：`.thinking-stream` 是纵向 flex 容器，进度卡加 `overflow:hidden` 后自动最小高度为 0，卡片被测得仅 **25 px**，阶段列表被裁剪到卡外；取消按钮随卡片位于滚动视口之外（实测中心命中 `DIV.thinking-stream` / `BUTTON.btn-collapse`）。M3-05b 初版自动滚动修复又在阶段变化时重复滚动，在命中测试与真实 mousedown 之间移动按钮，使取消点击落空、任务跑完并写入记录；最终改为仅在任务开始时（flush post）滚动一次并在窗口缩放时重新定位。
+
+修复：进度卡 `flex: 0 0 auto`、网格行布局（标记/标签/耗时 + 第二行统计）、`overflow-wrap:anywhere`；仅在任务开始时（`flush: "post"`）滚动一次并在窗口缩放时重新定位，阶段变化不再移动按钮；取消按钮保留 `data-action="cancel-draft"` 与真实点击路径。回归：浏览器 `sound-planning` 在 1920×1080、1600×900、1366×768 检查卡片位于视口内、标签不竖排、无横向溢出、取消中心 `elementFromPoint` 命中按钮本身，并真实取消成功；`iterative-editing` 的 `m3-05a.cancel-edit-task` 在 1600×900 通过（真实任务取消，未写记录/未改图）。截图见 `work/m3-05b/final-sound-planning/fixtures/shots/m3-05b-01-progress-layout.png`；报告见 `docs/development/m3-05b-real-model.md` §11–§12。
+
+## I-036 · P1 · 真实模型结构化输出失败、进度面板挤压与重复报错
+
+状态：**已修复并在 DeepSeek 上真实复验（Qwen 因额度耗尽未复测；保留复现证据）**。
+
+现象与根因：用户真实配置（OMNI / qwen-beijing / qwen3.8-omni-flash，`options` 全空）下，模型默认思考开启且 `max_tokens` 不限制思考链，计划调用 194,483 ms 后 `finish_reason=length`、正文截断；修复前 Studio 计划 90,109 ms 报 `CONNECT_TIMEOUT`（等待响应超时被误标）；计划/生成提示词缺少精确字段表、参数范围与工程 layer 规则，模型自造字段/越界参数/把逻辑声层当工程 layer；前端进度卡被 flex 压缩为 25 px、取消按钮被滚动/吸顶栏遮挡、`draft.failed` 同时写入 `draftError` 与 `agentError` 造成重复错误。
+
+修复：结构化阶段默认关思考 + JSON 模式（仅文档 preset）+ 阶段预算/超时；`READ_TIMEOUT`/`EMPTY_CONTENT` 独立语义；计划字段表/合法示例/目录范围摘要/工程 layer 规则；计划阶段最多一次自动修复（`plan.repair.*`）与 `plan.failed`；进度卡布局/取消命中/单一错误入口/按原因操作/四语；详见 `docs/development/m3-05b-real-model.md` 与 `docs/contracts/agent-model-provider.md` §2.1、`agent-execution-events.md` §5.3.1。
+
+验证与边界：Qwen 修复后真实创建到应用/渲染通过（计划一次修复、生成首轮通过，9 节点/11 连线）；用户随后告知 Qwen 额度耗尽并停止调用。用户新增 DeepSeek profile（`deepseek-flash`）后完成完整真实验收：HTTP 9 次请求 42,817 tokens（计划 3/3、编辑计划 1/1 首轮通过；6 次模型调用全部 `finish_reason=stop`、`reasoningChars=0`），真实浏览器 4/4（创建、局部编辑、保存重开、非预设），opt-in 真实测试 1/1；证据 `work/m3-05b/real/20261215-164827/`、`real-browser5/`、`real-model-test/20261215-164936/`。确定性回归全绿。Qwen 最终提示词/修复后版本的完整复测因额度未做。
+
+## I-037 · P2 · 真实模型首次计划通过率与延迟（自动修复掩盖）
+
+状态：**已缓解（真实复测通过），观察项**。
+
+M3-05b 真实运行中，Qwen 首轮计划在保留事件证据的 3/3 次出现自造字段/越界参数而触发自动修复（如 `decay=1.6 > 1.2`、`frequency=4800 > 2000`）；自动修复均成功但增加约 18–19 s 延迟。DeepSeek 早期运行也出现过首轮计划问题（`assumptionsNote`、relations 自引用/未知层、编辑计划 schema/共享影响/节点冲突）并暴露了提示词缺口；补全字段表、relations/既有节点 id 规则、目录范围摘要与共享影响提示后，最终 HTTP 运行计划 3/3、编辑计划 1/1 首轮通过（模型调用合计 21.4 s，6 次全部 `stop`）。仍不能保证 100% 一次通过；保留有限 1 次修复与真实错误反馈。证据 `work/m3-05b/real/20261215-164827/` 与报告 §5.2、§14。
+
+## I-038 · P2 · 真实编辑计划的 preserve/sharedImpact/节点 id 冲突
+
+状态：**已修复并在 DeepSeek 上真实复验**。
+
+真实模型在编辑/创建计划中暴露：`expectedChanges` 写成字符串数组、`assumptions[].value` 写成数字、`preserve.layers` 写工程层 `main` 或与修改目标重叠、修改位于其他声层输出路径上的共鸣器却未声明 `sharedImpact`；创建计划复用工程已有节点 id（`sine-1`）导致生成阶段 `node.add` 冲突耗尽修复预算。
+
+修复：编辑字段表/示例补充 `expectedChanges` 对象数组、`assumptions[].value` 字符串、preserve 只用逻辑声层且不与 targets 重叠；计划字段表补充 relations 只能引用其他逻辑声层；`validate_plan` 新增可修复 `PLAN_NODE_ID_CONFLICT`，生成提示词列出既有节点 id；宿主按真实连线 + 已应用计划映射计算「共享影响提示」（`shared_impact_requirements`），编辑计划最多 1 次修复并针对 `EDIT_SHARED_IMPACT_UNDECLARED` 给出必须补的 `sharedImpact` 对象；锁定/保留等非修复项不重试。确定性测试覆盖：节点冲突、共享提示、编辑计划 schema 修复、共享影响精确修复（`tests/iterative-edit` 108、`tests/sound-plan` 135）。真实复验：HTTP 编辑计划声明两个共鸣器的 `sharedImpact` 并首轮通过（范围核对 `passed`，preserve 20 项通过）；非预设计划首轮通过；真实浏览器编辑/保存重开/非预设 4/4；第二次连续编辑（gain 0.45→0.4）累计 2 条 applied 编辑记录。证据 `work/m3-05b/real/20261215-164827/`、`real/20261215-165100-edit/`、`real-browser5/`。
+
+## I-039 · P1 · 多声层运行声规划失败且错误分类不准
+
+洗衣机需求返回 previewConditions 的 conditionId/description/label，缺 controlId/value，transitions 用 fromStateId/toStateId/transitionId/label。模拟响应经真实 HTTP 复现 plan.repair.started 后 PLAN_INVALID。UI 将宿主校验误归为不完整正文。见 work/tl-05b/probe.log。
+
+## I-040 · P1 · 草稿工作中显示准备就绪，光环和阶段反馈缺失
+
+AgentRightPanel 空态仅看 working 与 turns，useAgentChat 的 working 依赖聊天阶段。路由、草稿未完整驱动 working 光效。用户已报告，待 M3-05c 浏览器验证。
+2026-12-15 I-039、I-040 已由 M3-05c 修复，详见 docs/development/m3-05c-layered-authoring.md。

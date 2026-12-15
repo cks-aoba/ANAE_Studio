@@ -8,6 +8,27 @@
 > 关联：[SoundPlan 契约](sound-plan.md)、[工程创作历史契约](agent-project-history.md)、
 > [ADR 0014](../adr/0014-iterative-local-editing.md)。
 
+## M3-05b · 编辑计划提示词、共享影响与参数
+
+编辑计划提示词附带 `SoundEditPlan 允许字段` 摘要（禁止自造 `editId`、`status`、
+`appliedRevision`、`scopeCheck`、`planMapping` 等宿主字段）、合法形状示例与目录范围
+摘要，并继续由宿主完整校验、范围/保留/共享/锁核对。真实模型验证补充：
+
+- **共享影响提示**：宿主按当前工程真实连线与已应用计划映射，计算每个位于多条逻辑声层
+  输出路径上的节点及 `affectsLayerIds`，写进编辑提示词；修改/删除这些节点必须在
+  `sharedImpact` 声明（`effect=modifies` 或 `additive`）。
+- **preserve 约束**：`preserve.layers` 只能写逻辑声层 layerId（不是工程 layer `main`）；
+  不得把 `targets` 中的节点/参数同时写进 preserve。
+- **输出形状**：`expectedChanges` 必须是对象数组 `{target,before,after,reason}`；
+  `assumptions[].value` 必须是字符串。
+- **有限修复**：编辑计划解析/校验失败，或仅因 `EDIT_SHARED_IMPACT_UNDECLARED` 预检被拒时，
+  最多 1 次自动修复（`edit.plan.repair.started` / `edit.plan.repaired`）；诊断会给出必须
+  补的 `sharedImpact` 对象（含 nodeId、affectsLayerIds）。锁/保留/不支持版本等非修复项
+  不交回模型，直接 `edit.plan.failed`。
+- `model.params` 增加 `thinking`、`thinkingSource`、`timeoutMs`、`timeoutSource`、
+  `jsonMode` 加性字段；`maxTokensSource` 增加 `default-thinking`。编辑阶段默认关闭思考
+  并使用 JSON 模式，超时见 `agent-model-provider.md` 的阶段策略表。
+
 ## 1. 定位
 
 SoundEditPlan 描述**一轮局部修改**：用户想改什么、允许改哪些对象、明确要求保留什么、

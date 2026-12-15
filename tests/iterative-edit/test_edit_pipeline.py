@@ -158,9 +158,12 @@ class EditPipelineTest(unittest.TestCase):
 
     def run_edit(self, instruction: str, edit_plan: dict, operations,
                  *, expected=None, mode="edit", edit_reply=None,
-                 op_replies=None) -> list:
-        self.fake.edit_plans = [edit_reply if edit_reply is not None
-                                else support.edit_plan_reply(edit_plan)]
+                 op_replies=None, edit_replies=None) -> list:
+        if edit_replies is not None:
+            self.fake.edit_plans = list(edit_replies)
+        else:
+            self.fake.edit_plans = [edit_reply if edit_reply is not None
+                                    else support.edit_plan_reply(edit_plan)]
         if op_replies is not None:
             self.fake.edit_contents = list(op_replies)
         elif operations:
@@ -1048,21 +1051,180 @@ class EditPipelineTest(unittest.TestCase):
         self.create_metal()
         before_graph = self.graph()
         before_calls = len(self.fake.requests)
-        events = self.run_edit("把高频衰减延长。", support.metal_edit_plan(), [],
-                               edit_reply="这不是 JSON，只是一段解释。")
+        # M3-05b: one edit-plan repair attempt; both replies are unusable, so
+        # the plan is still rejected and nothing is generated.
+        events = self.run_edit(
+            "把高频衰减延长。", support.metal_edit_plan(), [],
+            edit_replies=["这不是 JSON，只是一段解释。",
+                          "这仍然不是 JSON。"])
         failed = event_of(events, "draft.failed")["payload"]
-        self.assertEqual(failed["error"]["code"], "EDIT_PLAN_INVALID")
+        self.assertEqual(failed["error"]["code"], "EDIT_PLAN_JSON_MISSING")
+        self.assertIn("edit.plan.repair.started", kinds(events))
         self.assertNotIn("draft.created", kinds(events))
         self.assertEqual(self.edit_program_requests(before_calls), [])
         self.assertEqual(self.graph(), before_graph)
         # A full SoundPlan answered at the edit stage is named, not accepted.
+        wrong = json.dumps({"summary": "x", "plan": support.metal_plan()})
         events = self.run_edit("把高频衰减延长。", support.metal_edit_plan(), [],
-                               edit_reply=json.dumps({
-                                   "summary": "x", "plan": support.metal_plan()}))
+                               edit_replies=[wrong, wrong])
         failed = event_of(events, "draft.failed")["payload"]
         self.assertEqual(failed["error"]["code"], "EDIT_PLAN_INVALID")
         self.assertIn("局部编辑计划", failed["error"]["message"])
         self.assertEqual(self.graph(), before_graph)
+
+    def test_edit_plan_repair_recovers_from_a_schema_diagnostic(self) -> None:
+        self.create_metal()
+        before_graph = self.graph()
+        before_calls = len(self.fake.requests)
+        bad = support.metal_edit_plan()
+        # Shape the real failure: valid JSON, but expectedChanges is a string
+        # array and assumptions[].value is numeric. The host rejects both.
+        bad["expectedChanges"] = ["metal-high.decay 0.18 -> 0.6"]
+        bad["assumptions"] = [{"field": "decay", "value": 0.6, "reason": "数值"}]
+        good = support.metal_edit_plan()
+        events = self.run_edit(
+            "保留撞击瞬态，只把高频金属共鸣的衰减延长。", good,
+            [{"type": "parameter.set", "nodeId": "metal-high",
+              "parameterId": "decay", "value": 0.6}],
+            edit_replies=[support.edit_plan_reply(bad),
+                          support.edit_plan_reply(good)])
+        names = kinds(events)
+        self.assertIn("edit.plan.repair.started", names)
+        self.assertIn("edit.plan.repaired", names)
+        self.assertIn("edit.plan.created", names)
+        self.assertIn("draft.created", names)
+        repair = event_of(events, "edit.plan.repair.started")["payload"]
+        self.assertEqual(repair["attempt"], 2)
+        paths = {item.get("path") for item in repair.get("diagnostics") or []}
+        self.assertIn("$.expectedChanges[0]", paths)
+        self.assertIn("$.assumptions[0].value", paths)
+        # Two edit-plan calls + one generation call; the repaired plan still went
+        # through full host validation and range/preserve checks before applying.
+        requests = self.fake.requests[before_calls:]
+        prompts = []
+        for request in requests:
+            body = request.get("body")
+            if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+                continue
+            text = "\n".join(str(message.get("content") or "")
+                             for message in body["messages"])
+            if "ANAE-TASK:sound-edit-plan" in text:
+                prompts.append(text)
+        self.assertEqual(len(prompts), 2)
+        self.assertNotIn("你上一次输出的局部编辑计划无法被宿主接受", prompts[0])
+        self.assertIn("你上一次输出的局部编辑计划无法被宿主接受", prompts[1])
+        self.assertIn("expectedChanges 必须是对象数组", prompts[1])
+        self.assertIn("$.expectedChanges[0]", prompts[1])
+        self.assertIn("$.assumptions[0].value", prompts[1])
+        self.assertIn("SoundEditPlan 允许字段", prompts[1])
+        draft = self.edit_draft(events)
+        self.assertEqual(draft["mode"], "edit")
+        self.assertEqual(draft["editPlan"]["intent"]["editType"], "parameter")
+        self.assertTrue(draft["editScope"]["passed"])
+        applied = self.client.post(
+            f"{PROJECTS}/{self.session}/agent/drafts/{draft['draftId']}/apply", {})
+        self.assertEqual(applied.status_code, 200, applied.text)
+        self.base_revision = applied.json["value"]["revision"]["graphRevision"]
+        after = self.graph()
+        nodes = {node["id"]: node for node in after["nodes"]}
+        self.assertEqual(nodes["metal-high"]["parameters"]["decay"], 0.6)
+        before_nodes = {node["id"]: node for node in before_graph["nodes"]}
+        self.assertEqual(nodes["metal-low"], before_nodes["metal-low"])
+
+    def test_edit_plan_repair_adds_host_required_shared_impact(self) -> None:
+        self.create_metal()
+        before_graph = self.graph()
+        before_calls = len(self.fake.requests)
+        plan = {
+            "schemaVersion": "1.0",
+            "intent": {"summary": "延长高频金属共鸣衰减", "editType": "parameter"},
+            "targets": {"parameters": [
+                {"nodeId": "metal-high", "parameterId": "decay",
+                 "change": "higher", "expectedValue": 0.6,
+                 "reason": "延长高频共鸣"},
+                {"nodeId": "metal-low", "parameterId": "decay",
+                 "change": "higher", "expectedValue": 0.5,
+                 "reason": "延长低频共鸣"}]},
+            "preserve": {"layers": [], "nodes": [], "parameters": [], "connections": []},
+            "sharedImpact": [],
+            "expectedChanges": [
+                {"target": "metal-high.decay", "before": 0.18, "after": 0.6},
+                {"target": "metal-low.decay", "before": 0.55, "after": 0.5}],
+        }
+        repaired = json.loads(json.dumps(plan))
+        repaired["sharedImpact"] = [
+            {"nodeId": "metal-high", "effect": "modifies",
+             "affectsLayerIds": ["impact-transient", "metal-high"],
+             "reason": "该共鸣器位于撞击瞬态层的输出路径上"},
+            {"nodeId": "metal-low", "effect": "modifies",
+             "affectsLayerIds": ["impact-transient", "metal-low"],
+             "reason": "该共鸣器位于撞击瞬态层的输出路径上"}]
+        events = self.run_edit(
+            "只延长高频金属共鸣衰减，其他保持。", plan,
+            [{"type": "parameter.set", "nodeId": "metal-high",
+              "parameterId": "decay", "value": 0.6},
+             {"type": "parameter.set", "nodeId": "metal-low",
+              "parameterId": "decay", "value": 0.5}],
+            edit_replies=[support.edit_plan_reply(plan),
+                          support.edit_plan_reply(repaired)])
+        names = kinds(events)
+        self.assertIn("edit.plan.repair.started", names)
+        self.assertIn("edit.plan.repaired", names)
+        self.assertIn("draft.created", names)
+        repair = event_of(events, "edit.plan.repair.started")["payload"]
+        self.assertEqual(repair["attempt"], 2)
+        diagnostic = next(item for item in repair.get("diagnostics") or []
+                          if item.get("code") == "EDIT_SHARED_IMPACT_UNDECLARED")
+        self.assertEqual(diagnostic["path"], "$.sharedImpact")
+        self.assertIn('"nodeId": "metal-high"', diagnostic["suggestion"])
+        self.assertIn('"nodeId": "metal-low"', diagnostic["suggestion"])
+        self.assertIn('"affectsLayerIds": ["impact-transient", "metal-high"]',
+                      diagnostic["suggestion"])
+        self.assertIn('"affectsLayerIds": ["impact-transient", "metal-low"]',
+                      diagnostic["suggestion"])
+        prompts = []
+        for request in self.fake.requests[before_calls:]:
+            body = request.get("body")
+            if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+                continue
+            text = "\n".join(str(message.get("content") or "")
+                             for message in body["messages"])
+            if "ANAE-TASK:sound-edit-plan" in text:
+                prompts.append(text)
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("在 sharedImpact 中逐条补上这些对象", prompts[1])
+        self.assertIn('"nodeId": "metal-high"', prompts[1])
+        self.assertIn("共享影响提示", prompts[1])
+        self.assertIn("preserve.layers 只能写**逻辑声层**", prompts[1])
+        draft = self.edit_draft(events)
+        applied = self.client.post(
+            f"{PROJECTS}/{self.session}/agent/drafts/{draft['draftId']}/apply", {})
+        self.assertEqual(applied.status_code, 200, applied.text)
+        after = self.graph()
+        nodes = {node["id"]: node for node in after["nodes"]}
+        self.assertEqual(nodes["metal-high"]["parameters"]["decay"], 0.6)
+        self.assertEqual(nodes["metal-low"]["parameters"]["decay"], 0.5)
+        self.assertEqual(nodes["metal-high"]["parameters"]["gain"], 0.45)
+
+    def test_empty_edit_plan_provider_reply_is_a_structured_failure(self) -> None:
+        self.create_metal()
+        before_graph = self.graph()
+        before_edits = len(self.client.get(
+            f"{PROJECTS}/{self.session}/agent/edits").json["value"]["edits"])
+        events = self.run_edit("把高频衰减延长。", support.metal_edit_plan(), [],
+                               edit_reply="")
+        failed = event_of(events, "draft.failed")["payload"]
+        self.assertIn(failed["error"]["code"],
+                      ("INVALID_RESPONSE", "EDIT_PLAN_EMPTY_CONTENT",
+                       "EMPTY_CONTENT"))
+        plan_failed = event_of(events, "edit.plan.failed")["payload"]
+        self.assertEqual(plan_failed["error"]["code"], failed["error"]["code"])
+        self.assertNotIn("draft.created", kinds(events))
+        self.assertNotIn("execution.started", kinds(events))
+        self.assertEqual(self.graph(), before_graph)
+        self.assertEqual(len(self.client.get(
+            f"{PROJECTS}/{self.session}/agent/edits").json["value"]["edits"]),
+            before_edits)
 
     def test_unknown_parameter_in_generated_ops_is_repaired_or_reported(self) -> None:
         self.create_metal()

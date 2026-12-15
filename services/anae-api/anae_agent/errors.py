@@ -29,6 +29,9 @@ ERROR_STATUS: Dict[str, int] = {
     "READ_TIMEOUT": 504,
     "RATE_LIMITED": 429,
     "PROVIDER_ERROR": 502,
+    # M3-05b: the provider completed but produced no usable assistant text
+    # (reasoning-only or truncated before any content).
+    "EMPTY_CONTENT": 502,
     "CONTEXT_LENGTH_EXCEEDED": 422,
     "UNSUPPORTED_CAPABILITY": 422,
     "INVALID_RESPONSE": 502,
@@ -40,7 +43,7 @@ ERROR_STATUS: Dict[str, int] = {
 #: Codes a caller may retry without changing the request.
 RETRYABLE = frozenset({
     "PROVIDER_UNREACHABLE", "CONNECT_TIMEOUT", "READ_TIMEOUT", "RATE_LIMITED",
-    "PROVIDER_ERROR", "STREAM_INTERRUPTED",
+    "PROVIDER_ERROR", "STREAM_INTERRUPTED", "EMPTY_CONTENT",
 })
 
 

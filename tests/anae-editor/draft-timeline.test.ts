@@ -46,6 +46,7 @@ test("a normal creation ends with every real stage done and server durations", (
   assert.equal(stages[3]!.durationMs, 120);
   assert.ok(stages[3]!.detail.some((line) => line.includes("appcontainer")));
   assert.ok(stages[3]!.detail.some((line) => line.includes("120 ms wall")));
+  assert.ok(stages[0]!.detail.includes("28 modules · 0 nodes"));
   assert.equal(draftTaskElapsedMs([event("draft.completed", { elapsedMs: 512 })]), 512);
 });
 
@@ -131,6 +132,82 @@ test("plan.created alone reports one layer and the short plan id", () => {
   assert.equal(stages[0]!.status, "done");
   assert.ok(stages[0]!.detail.includes("1 layer"));
   assert.ok(!stages[0]!.detail.includes("1 layers"));
+});
+
+test("M3-05b: one bounded plan repair is shown only from real plan.repair events", () => {
+  const events = [
+    event("context.prepared", { stage: "context", modules: 28, nodes: 1, durationMs: 4 }),
+    event("plan.started", { stage: "plan", label: "制定声音设计计划", attempt: 1 }),
+    event("plan.repair.started", {
+      stage: "plan", label: "自动修正声音设计计划", attempt: 2,
+      reason: "声音设计计划没有通过宿主校验。",
+      detail: "content_chars=900", diagnostics: [{ path: "$.layers", message: "$.layers 必填。" }],
+      durationMs: 12,
+    }),
+    event("plan.repaired", { stage: "plan", label: "声音设计计划已自动修正",
+                             attempt: 2, durationMs: 1800 }),
+    event("plan.validated", {
+      stage: "plan", planId: "plan-0123456789abcdef", planRevision: 1,
+      layerCount: 2, designType: "oneshot", durationMs: 2400,
+    }),
+    event("plan.created", {
+      stage: "plan", planId: "plan-0123456789abcdef", planRevision: 1,
+      layerCount: 2, designType: "oneshot",
+    }),
+  ];
+  const stages = deriveDraftStages(events);
+  const plan = stages.find((stage) => stage.id === "plan")!;
+  assert.equal(plan.status, "done");
+  assert.equal(plan.attempts, 2);
+  assert.equal(plan.durationMs, 2400);
+  assert.ok(plan.detail.some((line) => line.includes("plan repaired (attempt 2, 1800 ms)")));
+  assert.ok(plan.detail.some((line) => line.includes("content_chars=900")));
+  assert.deepEqual(stages.find((stage) => stage.id === "context")!.detail,
+                   ["28 modules · 1 nodes"]);
+});
+
+test("M3-05b: a repaired-then-failed plan is failed, not done", () => {
+  const stages = deriveDraftStages([
+    event("plan.started", { stage: "plan", attempt: 1 }),
+    event("plan.repair.started", { stage: "plan", attempt: 2,
+                                   reason: "模型输出的计划 JSON 不合法。" }),
+    event("plan.failed", {
+      stage: "plan", label: "声音设计计划修正后仍未通过校验",
+      error: { code: "PLAN_JSON_INVALID", message: "模型输出的计划 JSON 不合法。" },
+      diagnostics: [],
+    }),
+  ]);
+  const plan = stages.find((stage) => stage.id === "plan")!;
+  assert.equal(plan.status, "failed");
+  assert.equal(plan.attempts, 2);
+});
+
+test("M3-05b: edit.plan repair events update the plan stage from real events", () => {
+  const stages = deriveDraftStages([
+    event("context.prepared", { stage: "context", modules: 28, nodes: 9 }),
+    event("edit.started", { stage: "edit", nodeCount: 9, durationMs: 16 }),
+    event("edit.plan.repair.started", {
+      stage: "edit", attempt: 2, editId: "edit-0123456789abcdef",
+      reason: "局部编辑计划未通过宿主校验。",
+      detail: "content_chars=900",
+      diagnostics: [{ path: "$.assumptions[0].value",
+                      message: "$.assumptions[0].value 必须是字符串。" }],
+      durationMs: 30,
+    }),
+    event("edit.plan.repaired", { stage: "edit", attempt: 2,
+                                  editId: "edit-0123456789abcdef",
+                                  durationMs: 1400 }),
+    event("edit.plan.created", {
+      stage: "edit", editId: "edit-0123456789abcdef", editType: "parameter",
+      targetCount: 3,
+    }),
+  ]);
+  const plan = stages.find((stage) => stage.id === "plan")!;
+  assert.equal(plan.status, "done");
+  assert.equal(plan.attempts, 1);
+  assert.ok(plan.detail.some((line) => line.includes("edit plan repaired (attempt 2, 1400 ms)")));
+  assert.ok(plan.detail.some((line) => line.includes("content_chars=900")));
+  assert.ok(plan.detail.some((line) => line.includes("局部编辑计划未通过宿主校验")));
 });
 
 test("a rejected plan keeps the host diagnostics on the plan stage", () => {

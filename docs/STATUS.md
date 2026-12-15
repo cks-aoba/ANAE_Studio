@@ -1,5 +1,9 @@
 # ANAE Studio 当前状态
 
+2026-12-15 · M3-05c 洗衣机真实生成与局部编辑通过，待用户听评。DeepSeek 通过独立加密配置副本运行，原 5199 保留。最终 8 秒、18 节点 16 连线，四声层，水声增益 0.16→0.14，保存重开一致。电机两路先混音后滤波，与计划直连有差异，保留 partial。
+
+2026-12-15 · **M3-05b 真实模型生成与错误反馈：Programmer 自测完成，DeepSeek 部分场景自测通过，独立验收未通过，后续由 M3-05c 修复**（Qwen 仅保留根因复现与修复后部分创建证据；用户新增 DeepSeek profile 后完成 HTTP + 真实浏览器全链路：创建、保存重开、局部修改、连续第二次修改、非预设需求；确定性回归全绿）。[M3-05b 报告](development/m3-05b-real-model.md) · [任务卡](development/tasks/m3-05b-real-model.md)
+
 2026-12-14 · **M3-05a 已交付 Programmer 自测，2026-12-15 独立技术验收通过**（M3-05 首轮独立验收的 I-027/I-028 已修复，新版 Studio 联合对接完成）。M3-04a 独立复验通过，M3-04 技术验收通过（I-019 至 I-021 已关闭）；M3-03 技术验收通过；M3-02g（I-013）已通过定向复验；M3-02f（I-010）与 M3-03a（I-011）保持通过。
 
 2026-12-14 · [M3-05a 联合交付报告](development/m3-05a-integration.md) · [M3-05 交付报告](development/m3-05-iterative-editing.md) · [新前端对接材料](development/m3-05-frontend-handoff.md) · [SoundEditPlan 契约](contracts/sound-edit-plan.md) · [ADR 0014](adr/0014-iterative-local-editing.md)
@@ -10,7 +14,7 @@
 
 **M2.5 技术验收通过。M3-01 Model Provider 模拟服务技术复验通过，真实云端及本地模型待实测。**
 M3-02 两个关键缺陷已按真实 HTTP 反例修复并自测；M3-03 受控脚本执行、有限自动修复、隔离资源限制、
-草稿试听与确认应用已实现。真实模型与人工听评未验证。尚未合并主线。
+草稿试听与确认应用已实现。真实模型验证见 M3-05b（Qwen 根因复现 + DeepSeek 完整验收）；人工听评未做。尚未合并主线。
 
 | 范围 | 结论 |
 | --- | --- |
@@ -29,14 +33,15 @@ M3-02 两个关键缺陷已按真实 HTTP 反例修复并自测；M3-03 受控�
 
 | M3-05 | Iterative Editing：SoundEditPlan 契约与宿主校验、语义差异与授权范围/保留/共享/锁核对、静态影响预检、受限局部操作（含 `node.remove`/`connection.remove`，仅编辑模式）、同一次修复预算（含不可试听修复）、候选可试听探测、A/B 预览 `side`、`edit.*` 加性事件、`edits[]` 历史与保存合并（原计划正文/`appliedRevision` 不变、映射按当前图重算）、路由 `mode` 与任务 `mode`、`GET /agent/edits`。首轮独立验收未通过（I-027/I-028），由 M3-05a 修复。 |
 | M3-05a | 历史隔离返修与新版 Studio 联合交付：**I-027** 历史代际 + 清空 ID 墓碑 + 迟到任务代际校验，清空后内存/磁盘/模型请求/多窗口旧 bundle/重启均不复活旧记录，清空后新编辑与节点定位保留可用；**I-028** `select_reference_edit` 只接受同工程同对话、已应用、目标仍存在、`appliedRevision ≤ 当前` 的记录，并用 after 值区分 `applied`/`modified`，展示历史与指代解析分离；**模型参数**统一为「服务端安全上限 > 用户 profile 设置（越界钳制并上报）> 任务默认值」，路由/计划/编辑计划/生成全部走 `stage` 解析并以真实请求体断言，`model.params` 写入计划与执行摘要；**I-024** 编辑生命周期与原始 SoundPlan 分离（服务端 + 新前端）；新版 Studio 接入编辑卡（真实单位前后值/结构/保留/共享影响/诊断）、A/B 试听（互斥、迟到响应丢弃、释放 blob）、`edit.*` 阶段、澄清、编辑历史（`listAgentEdits`/`edits[]`）、409/锁冲突/取消/重试与 `mode` 透传；`editDisplay`/`model.params` 加性契约与类型；浏览器 `iterative-editing` 扩为 22 项功能检查 + 1 环境项（30 张截图、0 非预期错误、1 次有意 409 记为 expected）。Programmer 自测：Python 1116 运行 1115 通过 1 跳过（iterative-edit 100、sound-plan 131、project-history 67、agent-provider 78 等），Node 868 通过，`vue-tsc` 与构建通过；回归 `agent` 26/26、`agent-draft` 12/12、`sound-planning` 10/10、`audio` 3/3。真实模型与人工听评未验证。 |
+| M3-05b | 真实模型生成与错误反馈：Qwen 复现默认思考/截断/超时误报与提示词/UI 问题；结构化阶段思考/JSON/超时策略、`READ_TIMEOUT`/`EMPTY_CONTENT`、字段表/范围/关系/既有节点规则、计划与编辑计划各一次有界修复、共享影响提示与精确诊断；进度面板布局/取消命中/单一错误入口。**DeepSeek 真实验收通过**：HTTP 9 请求 42,817 tokens（计划 3/3、编辑计划 1/1 首轮通过；6 次模型调用全部 `stop`/`reasoning=0`），create/edit/save-reopen/连续第二次 edit/non-preset 全部通过（音频非静音/无削波/衰减/上扬）；真实浏览器 4/4；opt-in 真实测试 1/1。Qwen 因额度耗尽未做最终完整复测。确定性：Python 13 组 1188 运行/1185 通过/3 跳过，Node 871/871，浏览器 agent 26/26、agent-draft 12/12、sound-planning 13/13、iterative-editing 22/22（各 +1 环境项），真实 4/4；`vue-tsc`/构建/`git diff --check` 通过。I-035/I-036/I-038 已修复，I-037 已缓解。 |
 
 ## 本轮能力边界
 
 - 动态声音**设计**可以完整表达（RPM/Throttle/Load、Material/Speed/Weight、WindSpeed/RainIntensity、事件、状态），但外部参数绑定、外部事件与状态机在受限操作集内仍为 `unsupported`，UI 标「待实现」并给原因；真正的运行时控制留给 M3-10 与 M6。
 - 计划是设计目标，不是测量结果。真实音频分析与听感评价属 M3-06 / M3-07。
-- 真实模型（BYOK 云端 / 第三方本地）未获得授权凭据，本轮未运行；模拟 Provider 只证明流程。
+- 真实模型：M3-05b 已按授权完成两段验证：① Qwen（OMNI / qwen-beijing / qwen3.8-omni-flash）用于根因复现与修复后部分创建，用户告知额度耗尽后停止，未再做 Qwen 最终复测；② DeepSeek（用户新增 `deepseek-flash` profile / 缓存 DPAPI Key / 只读设置副本）完成完整真实链路：创建、保存重开、局部修改、第二次连续修改、非预设需求（HTTP 与真实浏览器），真实模型产物 48 kHz 1.2 s 非静音/无削波/衰减/上扬。显式 opt-in 入口 `tests/real-model/test_configured_provider.py`（默认跳过）与浏览器 `--scenario real-model`（`ANAE_BROWSER_REAL_MODEL=1`，拒绝 Qwen profile）已实跑通过。真实 429/超时/空正文、真实结构编辑与澄清仍由确定性测试覆盖，未在 DeepSeek 上自然触发。
 - M3-05/M3-05a 局部编辑不支持整图替换、时间线事件修改、模块替换与工程层移动；动态控制仍 `unsupported`；旧 Studio 已由新版 Studio 取代（旧前端不再修改）。清空创作历史会同时清除已应用 SoundPlan 记录，之后的编辑按当前图节点 id 定位/保留，不再获得逻辑声层 id 提示。
-- 模型参数对推理型真实模型可能仍需按实测调整阶段预算（`STAGE_DEFAULTS`/`STAGE_LIMITS`）；本轮只用模拟 Provider 验证了参数传递、钳制与上报。
+- 模型参数对推理型真实模型仍需按实测调整：M3-05b 默认对结构化阶段关闭思考并启用 JSON 模式（仅文档 preset），用户显式开启思考时覆盖并放大预算；DeepSeek 最终运行计划 3/3、编辑计划 1/1 首轮通过，但更早运行仍出现过首轮字段/关系/共享影响偏差并依赖提示词修正或一次有界修复，不能声称 100% 一次通过。
 - 浏览器报告中 1 次有意 409 以 `expectedNetworkErrors/expectedConsoleErrors` 单列记录（仍写入报告，不算作意外错误）。
 
 产品及 SDK 0.3.0，SoundGraph 0.2.0，工程 v4，HTTP v1，执行协议 `anae-execution/1`。详见[版本规则](versioning.md)。
