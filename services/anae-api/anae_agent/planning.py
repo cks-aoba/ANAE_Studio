@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from . import editplan, soundplan
+from . import editplan, soundplan, sound_design
 
 MAX_PLAN_SUMMARY_CHARS = 400
 MAX_CATALOG_CHARS = 48 * 1024
@@ -573,7 +573,7 @@ def build_plan_prompt(instruction: str,
     }, ensure_ascii=False, separators=(",", ":"))
     extra = f"\n补充上下文：{context_note.strip()}\n" if context_note.strip() else ""
     return [
-        {"role": "system", "content": PLAN_SKILL + "\n" + _support_text() + "\n"},
+        {"role": "system", "content": PLAN_SKILL + "\n" + _support_text() + "\n" + sound_design.guidance()},
         {"role": "user", "content": (
             f"用户需求：{instruction.strip()}\n"
             f"{extra}\n"
@@ -700,7 +700,8 @@ def build_generation_prompt(instruction: str,
                             ensure_ascii=False, separators=(",", ":"))
     repair = _repair_text(diagnostics, previous_operations)
     return [
-        {"role": "system", "content": GENERATION_SKILL},
+        {"role": "system", "content": GENERATION_SKILL + sound_design.generation_guidance(
+            plan, repairing=bool(diagnostics))},
         {"role": "user", "content": (
             f"用户需求：{instruction.strip()}\n\n"
             f"已经宿主校验的声音设计计划（SoundPlan，必须落实）：\n"
@@ -888,7 +889,7 @@ def build_edit_plan_prompt(instruction: str,
         if isinstance(last_edit, Mapping) else "（没有之前的编辑记录）"
     extra = f"\n补充上下文：{context_note.strip()}\n" if context_note.strip() else ""
     return [
-        {"role": "system", "content": EDIT_PLAN_SKILL},
+        {"role": "system", "content": EDIT_PLAN_SKILL + sound_design.guidance(editing=True)},
         {"role": "user", "content": (
             f"用户本轮需求：{instruction.strip()}\n"
             f"{extra}\n"
@@ -949,7 +950,8 @@ def build_edit_generation_prompt(instruction: str,
                       + json.dumps(layer_map, ensure_ascii=False,
                                    separators=(",", ":")) + "\n\n")
     return [
-        {"role": "system", "content": EDIT_GENERATION_SKILL},
+        {"role": "system", "content": EDIT_GENERATION_SKILL + sound_design.generation_guidance(
+            edit_plan, editing=True, repairing=bool(diagnostics))},
         {"role": "user", "content": (
             f"用户本轮需求：{instruction.strip()}\n\n"
             f"宿主已校验的局部编辑计划（SoundEditPlan，必须严格按它落实）：\n"

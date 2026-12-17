@@ -1,5 +1,11 @@
 # 2026-12-15 · M3-05b 真实模型生成与错误反馈（Programmer 自测；DeepSeek 真实验收通过，Qwen 额度耗尽）
 
+2026-12-18 · M3-05S 按规划、编辑、建图与修复阶段加载指导。142 项规划、109 项编辑、25 项编程和 4 项离线分析测试通过。新一轮 DeepSeek 双提示音测得两个活动区间。详见[复验记录](development/m3-05s-sound-quality.md)。
+
+2026-12-17 · M3-05S [第三版设计指南](development/sound-design-guide.md) 已接入，三题回归已渲染，双声间隔恢复，听评待做。[混合声源](development/hybrid-sound-sources.md) 仍为提案。
+
+2026-12-17 · M3-05S 已移除按物体选配方的逻辑。三题首轮人评未通过。远处轰鸣偏好开启指导，纸声均未辨认，双声均未分开。[声音设计资料](development/sound-design-references.md)。详见 [实验记录](development/m3-05s-sound-quality.md)。
+
 2026-12-15 · M3-05c 洗衣机真实生成与局部编辑通过，待用户听评。DeepSeek 通过独立加密配置副本运行，原 5199 保留。最终 8 秒、18 节点 16 连线，四声层，水声增益 0.16→0.14，保存重开一致。电机两路先混音后滤波，与计划直连有差异，保留 partial。
 
 基线 9345945，沿用 `feat/m3-05-iterative-editing`，未提交、未推送、未切换分支、未占用 5199、未触碰 `work/tl-05*`，未进入 M3-06。报告：[m3-05b-real-model.md](development/m3-05b-real-model.md)。

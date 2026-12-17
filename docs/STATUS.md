@@ -1,5 +1,9 @@
 # ANAE Studio 当前状态
 
+2026-12-17 · M3-05S [第三版设计指南](development/sound-design-guide.md) 已接入，三题回归已渲染，双声间隔恢复，听评待做。[混合声源](development/hybrid-sound-sources.md) 仍为提案。
+
+2026-12-17 · M3-05S 已移除按物体选配方的逻辑。三题首轮人评未通过。远处轰鸣偏好开启指导，纸声均未辨认，双声均未分开。[声音设计资料](development/sound-design-references.md)。详见 [实验记录](development/m3-05s-sound-quality.md)。
+
 2026-12-15 · M3-05c 洗衣机真实生成与局部编辑通过，待用户听评。DeepSeek 通过独立加密配置副本运行，原 5199 保留。最终 8 秒、18 节点 16 连线，四声层，水声增益 0.16→0.14，保存重开一致。电机两路先混音后滤波，与计划直连有差异，保留 partial。
 
 2026-12-15 · **M3-05b 真实模型生成与错误反馈：Programmer 自测完成，DeepSeek 部分场景自测通过，独立验收未通过，后续由 M3-05c 修复**（Qwen 仅保留根因复现与修复后部分创建证据；用户新增 DeepSeek profile 后完成 HTTP + 真实浏览器全链路：创建、保存重开、局部修改、连续第二次修改、非预设需求；确定性回归全绿）。[M3-05b 报告](development/m3-05b-real-model.md) · [任务卡](development/tasks/m3-05b-real-model.md)
