@@ -871,7 +871,8 @@ class ExecutionSandbox:
         if remove:
             args += ["/remove", remove]
         try:
-            completed = subprocess.run(args, capture_output=True, text=True, timeout=60)
+            completed = subprocess.run(args, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=60)
         except (OSError, subprocess.SubprocessError):  # pragma: no cover - defensive
             return False
         return completed.returncode == 0
@@ -902,10 +903,15 @@ class ExecutionSandbox:
 
         try:
             completed = subprocess.run(["icacls", str(path)], capture_output=True,
-                                       text=True, timeout=30)
+                                       timeout=30)
         except (OSError, subprocess.SubprocessError):  # pragma: no cover - defensive
             return False
-        return completed.returncode == 0 and sid.lower() in completed.stdout.lower()
+        # icacls writes localized bytes even when Python runs in UTF-8 mode.
+        # Only match the ASCII SID of an ACE, never a prefix or a path.
+        if completed.returncode or not completed.stdout or not sid:
+            return False
+        pattern = rb"(?:^|\s)" + re.escape(sid.encode("ascii")) + rb":"
+        return re.search(pattern, completed.stdout, re.IGNORECASE) is not None
 
     def _grant(self, sid: str, path: Path, rights: str) -> None:
         if not self._run_icacls(path, f"*{sid}:{rights}"):

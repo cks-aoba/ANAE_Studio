@@ -1,5 +1,7 @@
 # M3-05S 声音设计能力实验
 
+2026-12-18 · [草稿复测](../m3-05s-acoustic-review.md) 已接入。待验证多支路修改、真实听感和跨题稳定性。
+
 2026-12-17 · M3-05S [第三版设计指南](../sound-design-guide.md) 已接入，三题回归已渲染，双声间隔恢复，听评待做。[混合声源](../hybrid-sound-sources.md) 仍为提案。
 
 2026-12-17，Tech Leader 直接实施。依赖 M3-05c、真实模块目录、公开 SDK 与原生渲染。范围为 services/anae-api/anae_agent 的规划提示、知识加载、tests/sound-plan、tests/real-model 和相关文档。沿用现有工程、模型与校验流程，不变更公共契约或 UI。
@@ -13,3 +15,25 @@ a 核查合成能力。b 编写按需加载的知识。c 对照机械、液体�
 通用指导已接入。[研究索引](../sound-design-references.md)。三题对照及一次诊断复跑均渲染，双提示声间隔未达标。
 
 首轮固定编号主观听评未通过，诊断副本单独记录，见实验记录末节。
+
+M3-05S · Qwen 多轮听音。允许修改 API、Agent Provider 和相关测试。依赖当前 SDK 复测及已配置的 Qwen。验证合成预览进入编辑规划、用户确认后再复测，禁止发送素材工程，保留文本路径和修订校验。暂缓 CLAP。
+
+M3-05S 听音优化体验。沿用 Agent 草稿任务、预览、确认与修订。允许修改 Studio Agent 面板、API Client、Python API 和测试。验证显式启用、前后版本复听、失败保留候选与本地服务可访问性。
+
+更新：取消独立入口，按音频输入能力自动运行反馈。明确区分支持图像和支持音频。CLAP 仅规划为非音频模型的可选后端。
+
+M3-05S 修复 Windows 草稿前置检查。修改 sandbox.py 和隔离回归测试，验证 UTF-8 模式、本地编码输出、空输出、完整 SID 与原生执行。
+
+M3-05S 修复计划与宿主布线冲突。范围为 Agent 计划预检、草稿生成和测试，使用两次失败计划回放验证 SDK 建图与渲染，保留修订和隔离检查。
+
+M3-05S 分段听评。Agent、API 和测试范围内，补齐渲染分段测量、连线路径与参数限制，修复延迟激励。用两份已有合成工程回放并对比，保留原件。
+
+## 本地录音混合实验
+在 services/anae-api/anae_agent、tests/sound-plan 和 scripts 内验证按听觉特征选取本地授权片段，通过公开 SDK 分层、变速、滤波并保存重开。检查多源贡献、来源哈希、峰值和重开一致性。实验产物仅放 work，不改变云端外发策略和公共协议。
+
+2026-12-19 · M3-05S 本地混合实验。将 services/anae-api、packages/anae-core/python 和 work/m3-05s/research/_pydeps 加到 PYTHONPATH，用 .venv/Scripts/python -B scripts/sample-mix-lab.py 复现。4 个本地 PD 候选选出水流、机械和包装纸片段。逐层静音均改变输出，峰值 0.353，SDK 重开和 Studio API 渲染一致。来源在 work/m3-05s/mix/sources.json。角色和包络由实验脚本指定，尚未接入在线规划，未做听感验收。
+
+## 自动选材
+在 scripts、anae_agent 和 tests/sound-plan 内替换候选编号白名单。按已登记许可与用途、来源、大小、摘要、解码结果及片段质量筛选，记录跳过理由。仅缓存公开来源到 work，验证重跑复用、去重、静音反例和工程重开，不上传录音。
+
+2026-12-19 · M3-05S 自动选材离线实验已替代四条固定编号。根据本地 45 条来源记录筛出 23 份录音，20 条许可条件不匹配，两条超过 10 MiB。23 份产生 17,722 个重叠窗口。沿用上一节环境，python scripts/sample_intake.py --fetch 可选下载，scripts/sample-mix-lab.py 离线联合选材并按静音差值压低过强声层。work/m3-05s/auto-mix 下有筛选报告、来源、工程及 WAV。两次渲染、保存重开、Studio HTTP 音频相同，sound-plan 170 项通过。仍依赖本地研究表和缓存，尚未接入聊天规划或听感验收。

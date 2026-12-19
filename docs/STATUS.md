@@ -1,5 +1,13 @@
 # ANAE Studio 当前状态
 
+M3-05S 已在本地接入分阶段测量、信号路径和受击等延迟事件的激励检查。自动复听会在电平差适中时衰减较响版本，保留段内动态。真实模型仅验证了两份已有计划的听评链路，音色仍待听评。
+
+2026-12-18 · M3-05S 统一创作入口已接入自动听音。已适配的音频模型默认启用，其他模型继续文本工作流。CLAP 尚未接入。
+
+2026-12-18 · M3-05S Qwen 3.8 Omni Flash 已接入可选的编辑前听音。当时默认关闭，已验证双音定向修改。复杂质感、人评和 Studio 端到端仍待测。
+
+2026-12-18 · M3-05S 已接入[草稿复测和修改前支路分析](development/m3-05s-acoustic-review.md)。复杂质感修改仍不稳定，听评未通过验收。
+
 2026-12-17 · M3-05S [第三版设计指南](development/sound-design-guide.md) 已接入，三题回归已渲染，双声间隔恢复，听评待做。[混合声源](development/hybrid-sound-sources.md) 仍为提案。
 
 2026-12-17 · M3-05S 已移除按物体选配方的逻辑。三题首轮人评未通过。远处轰鸣偏好开启指导，纸声均未辨认，双声均未分开。[声音设计资料](development/sound-design-references.md)。详见 [实验记录](development/m3-05s-sound-quality.md)。
@@ -49,3 +57,9 @@ M3-02 两个关键缺陷已按真实 HTTP 反例修复并自测；M3-03 受控�
 - 浏览器报告中 1 次有意 409 以 `expectedNetworkErrors/expectedConsoleErrors` 单列记录（仍写入报告，不算作意外错误）。
 
 产品及 SDK 0.3.0，SoundGraph 0.2.0，工程 v4，HTTP v1，执行协议 `anae-execution/1`。详见[版本规则](versioning.md)。
+
+2026-12-18 · M3-05S 已修复重复音频输入与定时噪声触发的计划冲突，两份失败计划已恢复并重开验证，真实新请求的成功率待统计。
+
+2026-12-19 · M3-05S 本地混合实验。将 services/anae-api、packages/anae-core/python 和 work/m3-05s/research/_pydeps 加到 PYTHONPATH，用 .venv/Scripts/python -B scripts/sample-mix-lab.py 复现。4 个本地 PD 候选选出水流、机械和包装纸片段。逐层静音均改变输出，峰值 0.353，SDK 重开和 Studio API 渲染一致。来源在 work/m3-05s/mix/sources.json。角色和包络由实验脚本指定，尚未接入在线规划，未做听感验收。
+
+2026-12-19 · M3-05S 自动选材离线实验已替代四条固定编号。根据本地 45 条来源记录筛出 23 份录音，20 条许可条件不匹配，两条超过 10 MiB。23 份产生 17,722 个重叠窗口。沿用上一节环境，python scripts/sample_intake.py --fetch 可选下载，scripts/sample-mix-lab.py 离线联合选材并按静音差值压低过强声层。work/m3-05s/auto-mix 下有筛选报告、来源、工程及 WAV。两次渲染、保存重开、Studio HTTP 音频相同，sound-plan 170 项通过。仍依赖本地研究表和缓存，尚未接入聊天规划或听感验收。

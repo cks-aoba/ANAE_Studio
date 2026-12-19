@@ -23,10 +23,10 @@ def guidance(*, editing: bool = False) -> str:
     except (OSError, UnicodeError):
         # Older distributions may not bundle the optional knowledge files.
         return ""
-    return "\n\n" + text + _appendices(["editing" if editing else "methods"])
+    return "\n\n" + text + _appendices(["editing", "review"] if editing else ["methods", "design-lab"])
 
 
-@lru_cache(maxsize=5)
+@lru_cache(maxsize=7)
 def _chapter(name: str) -> str:
     return (_ROOT / "references" / (name + ".md")).read_text(encoding="utf-8-sig").strip()
 

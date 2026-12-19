@@ -399,3 +399,8 @@ M3-05b 真实运行中，Qwen 首轮计划在保留事件证据的 3/3 次出现
 
 AgentRightPanel 空态仅看 working 与 turns，useAgentChat 的 working 依赖聊天阶段。路由、草稿未完整驱动 working 光效。用户已报告，待 M3-05c 浏览器验证。
 2026-12-15 I-039、I-040 已由 M3-05c 修复，详见 docs/development/m3-05c-layered-authoring.md。
+
+
+## I-041 · P1 · 复杂质感的多支路局部修改不稳定
+
+2026-12-18，Tech Leader 跟进。用户同时要求削弱铺底和增强短促细节时，模型可能只改细节、原样写回或超出包络预算。保留范围和点数校验。固定相同输入图复测，比较两路差分、活动窗反差与听评，加入持续背景反例。见[实验记录](docs/development/m3-05s-acoustic-review.md)。

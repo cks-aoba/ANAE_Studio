@@ -176,6 +176,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     from anae_agent import history as project_history
     from anae_agent import execution as execution_module
     from anae_agent import programming as sdk_programming
+    from anae_agent import acoustic_review, plan_preflight
     from anae_agent import planning as sound_planning
     from anae_agent import soundplan
     from anae_agent import editplan
@@ -1878,11 +1879,16 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "draftId": None, "appliedRevision": None, "appliedAt": None,
             }
 
+        wiring_changes = []
+
         def adopt(body: Any, *, route: str,
                   generated: Optional[Mapping[str, Any]] = None) -> dict:
             if generated is not None:
                 body = sound_planning.prepare_model_plan(body, graph)
-            canonical = soundplan.validate_plan(body, catalog=catalog, graph=graph)
+                wiring_changes.clear()
+                canonical = plan_preflight.validate_generated(body, catalog=catalog, graph=graph, changes=wiring_changes)
+            else:
+                canonical = soundplan.validate_plan(body, catalog=catalog, graph=graph)
             bound = soundplan.bind_host_identity(
                 canonical, identity=identity(),
                 model={"model": (generated or {}).get("model"),
@@ -1930,7 +1936,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             def accumulate_usage(generated_call: Mapping[str, Any]) -> None:
                 call_usage = generated_call.get("usage") or {}
                 for key in usage_total:
-                    value = call_usage.get(key)
+                    value = call_usage.get(key, call_usage.get(key.replace("Tokens", "_tokens")))
                     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                         usage_total[key] += value
 
@@ -2068,7 +2074,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "designType": (plan.get("intent") or {}).get("designType"),
             "planId": plan["planId"], "planRevision": plan["planRevision"],
             "source": source, "durationMs": elapsed})
-        return {"plan": plan, "source": source, "calls": calls,
+        return {"plan": plan, "source": source, "calls": calls, "normalized": bool(wiring_changes),
                 "usage": usage_total, "requestId": request_id,
                 "createdAt": created_at, "latencyMs": elapsed,
                 "validationMs": elapsed}
@@ -2172,8 +2178,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "durationMs": int((time.monotonic() - started) * 1000)})
 
         prompt_started = time.monotonic()
+        preview = ctx.get("audio_clips")
+        baseline_review = acoustic_review.review(
+            sdk, ctx.get("review_document"), None if stale_plan else applied_plan,
+            cancel_event, branches=True, preview=preview)
+        if cancel_event is not None and cancel_event.is_set():
+            raise sdk_programming.ProgrammingError("CANCELLED", "已取消工程复测。")
         messages = sound_planning.build_edit_plan_prompt(
             instruction, catalog, graph, revision=revision,
+            context_note=acoustic_review.describe(baseline_review, detailed=True),
             applied_plan=applied_plan, mapping=mapping, last_edit=last_edit,
             recent_messages=recent, plan_stale=stale_plan)
         send("model.requested", {
@@ -2186,6 +2199,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         try:
             generated = agent.generate_once(
                 messages, profile_id=ctx.get("profile_id"), stage="edit-plan",
+                **({"preview_wav": preview[0]} if preview else {}),
                 cancel_event=cancel_event,
                 provider_ref=ctx.get("provider_ref") or {})
         except Exception as error:  # noqa: BLE001 - public error envelope
@@ -2213,11 +2227,13 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         usage = generated.get("usage") or {}
         usage_total = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
         for key in usage_total:
-            value = usage.get(key)
+            value = usage.get(key, usage.get(key.replace("Tokens", "_tokens")))
             if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                 usage_total[key] = value
         send("model.completed", {
-            "stage": "model", "phase": "edit-plan", "label": "模型已返回局部编辑计划",
+            "stage": "model", "phase": "edit-plan",
+            "label": ("已提交音频预览，模型已返回局部编辑计划"
+                      if generated.get("audioAttached") else "模型已返回局部编辑计划"),
             "attempt": 1, "editId": edit_id,
             "model": generated.get("model"), "provider": generated.get("provider"),
             "finishReason": generated.get("finishReason"),
@@ -2359,7 +2375,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 raise sdk_programming.ProgrammingError("CANCELLED", "局部编辑已取消。")
             repair_usage = repaired.get("usage") or {}
             for key in usage_total:
-                value = repair_usage.get(key)
+                value = repair_usage.get(key, repair_usage.get(key.replace("Tokens", "_tokens")))
                 if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                     usage_total[key] += value
             send("model.completed", {
@@ -2583,8 +2599,16 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         plan_validation_ms = 0
         plan_request_id = None
         plan_created_at = _iso_now()
+        from anae_agent import omni
+        config = agent.settings.resolve(profile_id).config
+        listening = omni.supports(config)
+        if listening:
+            profile_id = config.id
+        audio_clips = [] if listening and is_edit and omni.permitted(document) else None
         if is_edit:
             edit_stage = _edit_stage({
+                "audio_clips": audio_clips,
+                "review_document": document,
                 "instruction": instruction, "catalog": catalog, "graph": graph,
                 "revision": revision, "base_revision": base_revision,
                 "session": session, "session_id": session_id,
@@ -2629,7 +2653,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
 
         attempts: list = []
         model_calls = 0
-        usage_totals = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+        usage_totals = {key: int(planning_usage.get(key) or 0)
+                        for key in ("inputTokens", "outputTokens", "totalTokens")}
         # M3-04: real catalog-default fills per attempt, reported not hidden.
         defaults_applied: list = []
         last_outcome = None
@@ -2654,46 +2679,58 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     "REVISION_CONFLICT",
                     "工程在草稿生成过程中已更新，本次草稿已过期。")
             prompt_started = time.monotonic()
-            # The generation prompt carries the *validated* plan: the design is
-            # an input of the build, not a description written after it.
-            if is_edit:
-                messages = sound_planning.build_edit_generation_prompt(
-                    instruction, catalog, graph, edit_plan,
-                    diagnostics=previous_diagnostics,
-                    previous_operations=previous_operations,
-                    applied_plan=applied_plan)
+            if not is_edit and attempt == 1 and plan_stage.get("normalized"):
+                # The host has resolved the model's fan-in. Project the validated
+                # plan directly, keeping operation checks and isolation below.
+                emit("validation.started", {"stage": "validation", "attempt": attempt,
+                                            "label": "按已校验的混音与触发路径生成操作"})
+                generated = dict(plan.get("model") or {})
+                generated["content"] = json.dumps({
+                    "summary": "按声音设计计划整理混音与触发路径，生成工程草稿。",
+                    "operations": soundplan.plan_operations(plan, catalog)})
+                usage = {}
+                model_duration = 0
             else:
-                messages = sound_planning.build_generation_prompt(
-                    instruction, catalog, graph, plan,
-                    diagnostics=previous_diagnostics,
-                    previous_operations=previous_operations)
-            emit("model.requested", {
-                "stage": "model", "phase": "generate",
-                "label": ("请求模型按编辑计划生成局部图操作" if is_edit
-                          else "请求模型按计划生成受限图操作"),
-                "attempt": attempt, "repair": attempt > 1,
-                "planId": plan_id_ref, "editId": edit_id,
-                "durationMs": int((time.monotonic() - prompt_started) * 1000)})
-            model_started = time.monotonic()
-            generated = agent.generate_once(
-                messages, profile_id=profile_id, stage="generate",
-                cancel_event=cancel_event,
-                provider_ref=body.get("_providerRef") or {})
-            model_calls += 1
-            usage = generated.get("usage") or {}
-            for key in usage_totals:
-                value = usage.get(key)
-                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                    usage_totals[key] += value
-            model_duration = int((time.monotonic() - model_started) * 1000)
-            emit("model.completed", {
-                "stage": "model", "phase": "generate", "label": "模型已返回",
-                "attempt": attempt, "planId": plan_id_ref, "editId": edit_id,
-                "model": generated.get("model"), "provider": generated.get("provider"),
-                "finishReason": generated.get("finishReason"),
-                "reasoningChars": generated.get("reasoningChars"),
-                "latencyMs": generated.get("latencyMs"), "usage": usage,
-                "durationMs": model_duration})
+                # The generation prompt carries the *validated* plan: the design is
+                # an input of the build, not a description written after it.
+                if is_edit:
+                    messages = sound_planning.build_edit_generation_prompt(
+                        instruction, catalog, graph, edit_plan,
+                        diagnostics=previous_diagnostics,
+                        previous_operations=previous_operations,
+                        applied_plan=applied_plan)
+                else:
+                    messages = sound_planning.build_generation_prompt(
+                        instruction, catalog, graph, plan,
+                        diagnostics=previous_diagnostics,
+                        previous_operations=previous_operations)
+                emit("model.requested", {
+                    "stage": "model", "phase": "generate",
+                    "label": ("请求模型按编辑计划生成局部图操作" if is_edit
+                              else "请求模型按计划生成受限图操作"),
+                    "attempt": attempt, "repair": attempt > 1,
+                    "planId": plan_id_ref, "editId": edit_id,
+                    "durationMs": int((time.monotonic() - prompt_started) * 1000)})
+                model_started = time.monotonic()
+                generated = agent.generate_once(
+                    messages, profile_id=profile_id, stage="generate",
+                    cancel_event=cancel_event,
+                    provider_ref=body.get("_providerRef") or {})
+                model_calls += 1
+                usage = generated.get("usage") or {}
+                for key in usage_totals:
+                    value = usage.get(key, usage.get(key.replace("Tokens", "_tokens")))
+                    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                        usage_totals[key] += value
+                model_duration = int((time.monotonic() - model_started) * 1000)
+                emit("model.completed", {
+                    "stage": "model", "phase": "generate", "label": "模型已返回",
+                    "attempt": attempt, "planId": plan_id_ref, "editId": edit_id,
+                    "model": generated.get("model"), "provider": generated.get("provider"),
+                    "finishReason": generated.get("finishReason"),
+                    "reasoningChars": generated.get("reasoningChars"),
+                    "latencyMs": generated.get("latencyMs"), "usage": usage,
+                    "durationMs": model_duration})
             if cancel_event is not None and cancel_event.is_set():
                 raise sdk_programming.ProgrammingError("CANCELLED", "草稿生成已取消。")
 
@@ -3067,6 +3104,72 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             raise sdk_programming.ProgrammingError(
                 "DRAFT_FAILED", "草稿生成没有完成。")
 
+        compare_calls = 0
+        comparison_note = ""
+        if listening and not is_edit and omni.permitted(last_outcome.document):
+            clips = []
+            initial_audio = acoustic_review.review(sdk, last_outcome.document, plan, cancel_event,
+                                                   branches=True, preview=clips)
+            ids = {op["node"]["id"] for op in operations if op["type"] == "node.add"}
+            if clips and ids and not cancel_event.is_set():
+                def listen_call(label, callback):
+                    nonlocal compare_calls
+                    compare_calls += 1
+                    emit("model.requested", {"stage": "model", "phase": "audio-review",
+                                             "label": label})
+                    reply = callback()
+                    for key, source in zip(("inputTokens", "outputTokens", "totalTokens"),
+                                           ("input_tokens", "output_tokens", "total_tokens")):
+                        usage_totals[key] += int((reply.get("usage") or {}).get(source) or 0)
+                    emit("model.completed", {"stage": "model", "phase": "audio-review",
+                                             "label": "模型已返回听评", "usage": reply.get("usage")})
+                    if not reply.get("audioAttached") or reply.get("finishReason") == "length":
+                        raise ValueError("Incomplete review")
+                    return reply
+
+                try:
+                    from anae_agent.phase_review import feedback_context
+                    context = feedback_context(last_outcome.graph, ids, catalog, plan, initial_audio)
+                    feedback = listen_call("正在听取初稿并检查声音设计", lambda: omni.propose(
+                        agent, profile_id, instruction, clips[0], last_outcome.graph, ids,
+                        cancel_event, body.get("_providerRef"), context=context))
+                    revised = omni.revision(feedback, ids, list(operations))
+                    comparison_note = "保留初稿。"
+                    if revised is None:
+                        import json as review_json
+                        comparison_note += str(review_json.loads(feedback["content"]).get("summary", ""))[:240]
+                    elif not cancel_event.is_set():
+                        if sdk_programming.validate_operations(None, catalog, graph, revised,
+                                                               allowed=allowed_ops, enforce_locks=True):
+                            raise ValueError("Invalid revision")
+                        second = execution.run_build(
+                            base_document=document, base_revision=revision, operations=revised,
+                            task_id=task_id + "-feedback", cancel_event=cancel_event, allowed=allowed_ops)
+                        if not second.ok or not omni.permitted(second.document):
+                            raise ValueError("Rejected revision")
+                        after = []
+                        measured = acoustic_review.review(sdk, second.document, plan, cancel_event,
+                                                          preview=after)
+                        if not measured or not measured["peak"] or measured["full_scale"]:
+                            raise ValueError("Unsafe or missing preview")
+                        verdict = listen_call("正在比较初稿与修订版", lambda: omni.judge(
+                            agent, profile_id, instruction, clips[0], after[0], cancel_event,
+                            body.get("_providerRef"), match_level=True))
+                        opinion = verdict["content"].strip()[:350]
+                        if opinion.startswith("推荐新版"):
+                            last_outcome, operations = second, revised
+                            comparison_note = "采用修订版。" + opinion
+                        else:
+                            comparison_note += opinion
+                except Exception as exc:
+                    code = getattr(exc, "code", None)
+                    if code in ("READ_TIMEOUT", "CONNECT_TIMEOUT"):
+                        comparison_note = "听评请求超时，保留已校验的初稿。"
+                    else:
+                        comparison_note = "听评或修订未通过，保留已校验的初稿。"
+                if cancel_event.is_set():
+                    raise sdk_programming.ProgrammingError("CANCELLED", "听音已取消。")
+
         draft_id = "draft-" + uuid.uuid4().hex[:16]
         mapping: Optional[dict] = None
         mapping_started = time.monotonic()
@@ -3139,6 +3242,36 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         emit("draft.building", {
             "stage": "building", "label": "生成差异与可读 Python", "attempt": len(attempts)})
         diff = sdk_programming.graph_diff(graph, last_outcome.graph)
+        candidate_clips = [] if is_edit and audio_clips and omni.permitted(last_outcome.document) else None
+        review = acoustic_review.review(sdk, last_outcome.document, plan, cancel_event,
+                                        preview=candidate_clips)
+        if is_edit and audio_clips:
+            comparison_note = "复听未完成，可手动试听两个版本。"
+            if candidate_clips and not (cancel_event and cancel_event.is_set()):
+                emit("model.requested", {"stage": "model", "phase": "audio-review",
+                                         "label": "Qwen 正在复听原版与新版"})
+                compare_calls = 1
+                try:
+                    verdict = omni.judge(agent, profile_id, instruction, audio_clips[0],
+                                         candidate_clips[0], cancel_event, body.get("_providerRef"))
+                    for key, source in zip(("inputTokens", "outputTokens", "totalTokens"),
+                                           ("input_tokens", "output_tokens", "total_tokens")):
+                        usage_totals[key] += int((verdict.get("usage") or {}).get(source) or 0)
+                    if verdict.get("audioAttached") and verdict.get("finishReason") != "length":
+                        comparison_note = verdict["content"].strip()[:350]
+                    emit("model.completed", {"stage": "model", "phase": "audio-review",
+                                             "label": "模型已返回复听结果", "usage": verdict.get("usage")})
+                except Exception:
+                    # A failed optional review must not discard a validated draft.
+                    comparison_note = "模型复听失败，已保留草稿，请手动比较。"
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise sdk_programming.ProgrammingError("CANCELLED", "已取消草稿复测。")
+        evidence = acoustic_review.describe(review)
+        if comparison_note:
+            evidence += "\n\n听音反馈 · " + comparison_note
+        if evidence:
+            summary = summary[:sdk_programming.MAX_SUMMARY_CHARS - len(evidence) - 2] + "\n\n" + evidence
         finished_iso = _iso_now()
         execution_summary = last_outcome.to_dict()
         repair_summary = {
@@ -3196,7 +3329,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "graphId": base_revision["graphId"],
             "attempts": attempts,
             "repair": repair_summary,
-            "modelCalls": model_calls + planning_calls,
+            "modelCalls": model_calls + planning_calls + compare_calls,
             "planning": planning_summary,
             "generation": {"calls": model_calls, "budget": 2,
                            "repairCalls": max(0, len(attempts) - 1),
@@ -3324,7 +3457,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "operations": list(operations),
             "generated": generated,
             "usage": usage_totals,
-            "modelCalls": model_calls + planning_calls,
+            "modelCalls": model_calls + planning_calls + compare_calls,
             "attempts": attempts,
             "execution": execution_summary,
             "plan": plan,

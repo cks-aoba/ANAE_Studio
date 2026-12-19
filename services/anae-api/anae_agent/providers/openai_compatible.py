@@ -164,12 +164,15 @@ class OpenAICompatibleProvider:
             latency_ms=response.latency_ms,
         )
 
-    def generate(self, request: ModelRequest) -> ModelResponse:
+    def generate(self, request: ModelRequest, *, preview_wav=None) -> ModelResponse:
         self._begin()
         if request.tools:
             raise AgentError("UNSUPPORTED_CAPABILITY",
                              "本阶段不支持工具调用（tool calling）。")
         payload = self._payload(request, stream=False)
+        if preview_wav:
+            from ..omni import attach
+            attach(payload, preview_wav)
         started = time.monotonic()
         try:
             response = self._open(self._chat_request(payload),
@@ -718,6 +721,8 @@ class OpenAICompatibleProvider:
     def _sanitize(self, text: str) -> str:
         if not text:
             return ""
+        if "data:audio/" in text.lower() or "UklGR" in text:
+            return "服务端返回了音频数据，已隐藏响应详情。"
         cleaned = text
         if self._api_key:
             cleaned = cleaned.replace(self._api_key, "***")

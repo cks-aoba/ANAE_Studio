@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from . import editplan, soundplan, sound_design
+from . import editplan, plan_preflight, soundplan, sound_design
 
 MAX_PLAN_SUMMARY_CHARS = 400
 MAX_CATALOG_CHARS = 48 * 1024
@@ -581,7 +581,7 @@ def build_plan_prompt(instruction: str,
             f"可用模块目录（唯一允许的来源，id@version 必须精确匹配）：\n"
             f"{CATALOG_BEGIN}\n{_catalog_text(catalog)}\n{CATALOG_END}\n\n"
             f"{PLAN_MODEL_SCHEMA}\n\n{PLAN_SCHEMA_EXAMPLE}\n\n"
-            f"{_catalog_limit_text(catalog)}\n\n"
+            f"{_catalog_limit_text(catalog)}\n{plan_preflight.capabilities(catalog)}\n\n"
             "请按 skill 与上方字段表只输出 {\"summary\": ..., \"plan\": ...} 一个 JSON 对象；"
             "不要 Markdown、不要解释。")},
     ]
@@ -906,7 +906,7 @@ def build_edit_plan_prompt(instruction: str,
             f"{CATALOG_BEGIN}\n{_catalog_text(catalog)}\n{CATALOG_END}\n\n"
             f"{EDIT_PLAN_MODEL_SCHEMA}\n\n"
             f"{EDIT_PLAN_SCHEMA_EXAMPLE}\n\n"
-            f"{_catalog_limit_text(catalog)}\n\n"
+            f"{_catalog_limit_text(catalog)}\n{plan_preflight.capabilities(catalog)}\n\n"
             "请按 skill 与上方字段表只输出 {\"summary\": ..., \"editPlan\": ...} 一个 JSON 对象；"
             "若信息不足以确定目标，输出 clarification.needed=true。")},
     ]

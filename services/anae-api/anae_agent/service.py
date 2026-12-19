@@ -238,6 +238,7 @@ class AgentService:
     # -- one-shot structured generation (M3-02c) ------------------------
 
     def generate_once(self, messages: Sequence[Mapping[str, Any]], *,
+                      preview_wav: Optional[bytes] = None, comparison_only: bool = False,
                       profile_id: Optional[str] = None,
                       stage: Optional[str] = None,
                       max_tokens: Optional[int] = None,
@@ -290,6 +291,8 @@ class AgentService:
             effective_temperature = (temperature if temperature is not None
                                      else options.temperature)
             effective_thinking = options.thinking
+            if comparison_only and effective_thinking is None and resolved.config.preset in ("qwen", "qwen-beijing"):
+                effective_thinking = False
             effective_timeout = options.timeout_ms or timeout_ms
             response_format = None
         # A profile timeout is the user's explicit upper bound; a stage timeout
@@ -300,6 +303,14 @@ class AgentService:
         if provider_ref is not None:
             provider_ref["provider"] = provider
             provider_ref["cancel"] = provider.cancel
+        from . import omni
+        config = resolved.config
+        listen = (bool(preview_wav) and (stage == "edit-plan" or comparison_only)
+                  and omni.supports(config))
+        if preview_wav and not listen and comparison_only:
+            raise AgentError("INVALID_REQUEST", "听音模型配置已变化。")
+        if listen and not comparison_only:
+            system = (system or "") + omni.GUIDE
         request = ModelRequest(
             model=resolved.config.model_id,
             messages=chat,
@@ -313,7 +324,8 @@ class AgentService:
             response_format=response_format,
         )
         try:
-            response = provider.generate(request)
+            response = (provider.generate(request, preview_wav=preview_wav) if listen
+                        else provider.generate(request))
         except AgentError as error:
             if cancel_event is not None and cancel_event.is_set():
                 raise AgentError("CANCELLED", "草稿生成已取消。") from None
@@ -326,6 +338,7 @@ class AgentService:
         if cancel_event is not None and cancel_event.is_set():
             raise AgentError("CANCELLED", "草稿生成已取消。")
         return {
+            **({"audioAttached": True} if listen else {}),
             "content": response.content,
             "model": response.model or resolved.config.model_id,
             "provider": response.provider or resolved.provider_label,

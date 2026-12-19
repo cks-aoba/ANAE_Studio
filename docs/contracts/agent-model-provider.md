@@ -336,3 +336,9 @@ key. HTTP mapping:
 - Conversations, runs and statistics are in-memory (single-process service).
 - Provider-reported reasoning text (`reasoning_content`) is kept separate
   from the answer and displayed in a collapsed disclosure when available.
+
+### 自动听音反馈
+
+普通 Studio 草稿任务按模型音频能力自动启用，无独立请求开关。当前识别官方预设地址上的 Qwen 3.8 Omni Flash 与 GPT Audio、GPT-4o Audio Preview 系列。仅视觉能力不启用。ANAE_QWEN_AUDIO_REVIEW=0 可在服务端禁用。纯合成工程最多发送开头 10 秒单声道 48 kHz PCM16，含素材、采样绑定、采样播放器或子图定义时跳过。录音不写入聊天和历史。模型调用另行计费。
+
+新建任务最多追加一次听评修订和一次原版与候选对照。只允许修改新增节点的参数和包络，重新执行校验和隔离构建。对照各截取开头最多 4.75 秒，中间静音半秒。明确推荐新版才替换待确认候选。编辑任务在规划时听原版，生成后复听两个版本并提供建议，沿用用户确认事务。非音频模型暂未接入 CLAP。

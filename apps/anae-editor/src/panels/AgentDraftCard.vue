@@ -269,6 +269,9 @@ function diagnosticLine(item: Readonly<Record<string, unknown>>): string {
           ? (applied ? "agent.editAppliedTitle" : expired ? "agent.editExpiredTitle" : "agent.editTitle")
           : (applied ? "agent.draftAppliedTitle" : expired ? "agent.draftExpiredTitle" : "agent.draftTitle")) }}</strong>
         <p class="draft-summary" data-edit-intent>{{ editMode ? editIntent.summary : draft.summary }}</p>
+        <p v-if="editMode && draft.summary.includes('听音反馈 · ')" class="draft-summary" data-listen-review>
+          <strong>听音反馈</strong> {{ draft.summary.split('听音反馈 · ').at(-1) }}
+        </p>
         <p v-if="editMode && editTypeLabel" class="edit-intent-meta">
           <span class="edit-type-badge" data-edit-type>{{ editTypeLabel }}</span>
           <span v-if="editIntent.requestText" class="edit-request">{{ editIntent.requestText }}</span>

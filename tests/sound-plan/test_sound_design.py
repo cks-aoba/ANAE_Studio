@@ -13,7 +13,7 @@ class DesignGuidance(unittest.TestCase):
     def test_bounded_no_fixed_recipe(self):
         text = sound_design.guidance()
         self.assertIn("通用声音设计指导", text)
-        self.assertLess(len(text), 3200)
+        self.assertLess(len(text), 4600)
         for section in sound_design._SECTIONS:
             self.assertTrue((sound_design._ROOT / (section + ".md")).is_file())
         for concept in ("首控制点", "相邻事件间隔", "激励", "遮挡", "固有频率"):
@@ -52,6 +52,8 @@ class DesignGuidance(unittest.TestCase):
 
     def test_host_selected_chapters(self):
         self.assertIn("选择合成方法", sound_design.guidance())
+        self.assertIn("平均重叠数", sound_design.guidance())
+        self.assertIn("差分不是分轨响度", sound_design.guidance(editing=True))
         self.assertNotIn("选择合成方法", sound_design.guidance(editing=True))
         guide = sound_design.generation_guidance
         self.assertNotIn("时间轨迹反例", guide({}))

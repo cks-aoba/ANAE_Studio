@@ -509,7 +509,7 @@ def _node_entries(report: _Report, value: Any, path: str, *,
 
 def validate_plan(raw: Any, *, catalog: Sequence[Mapping[str, Any]],
                   graph: Optional[Mapping[str, Any]] = None,
-                  allow_locked: bool = False) -> Dict[str, Any]:
+                  allow_locked: bool = False, _preflight: bool = False) -> Dict[str, Any]:
     """Validate a model-authored plan body and return its canonical form.
 
     Raises :class:`SoundPlanError` when anything is wrong. The returned plan is
@@ -1247,11 +1247,19 @@ def validate_plan(raw: Any, *, catalog: Sequence[Mapping[str, Any]],
     for node in _all_nodes(layers, shared_nodes):
         node_modules[str(node["nodeId"])] = index.get(
             f"{node['moduleId']}@{node['moduleVersion']}") or {}
+    occupied = set()
     for connection in connections:
         _check_endpoint(report, connection["from"], "$.connections.from",
                         known_nodes, node_modules, "outputs")
-        _check_endpoint(report, connection["to"], "$.connections.to",
-                        known_nodes, node_modules, "inputs")
+        target = connection["to"]
+        key = (target["nodeId"], target["portId"])
+        module = node_modules.get(key[0]) or {}
+        if not (_preflight and module.get("id") == "anae.noise-burst" and key[1] == "trigger"):
+            _check_endpoint(report, target, "$.connections.to", known_nodes, node_modules, "inputs")
+        if not _preflight and key in occupied:
+            report.error("$.connections", f"{key[0]}.{key[1]} 已有输入。",
+                         "每个输入只能接一条线，多路音频先经 mixer 的不同输入汇合。")
+        occupied.add(key)
     if canonical.get("output") is not None:
         _check_endpoint(report, canonical["output"], "$.output", known_nodes,
                         node_modules, "outputs")
@@ -1376,7 +1384,7 @@ def _check_endpoint(report: _Report, endpoint: Mapping[str, Any], path: str,
         return
     module = node_modules.get(node_id) or {}
     available = _ports(module, direction)
-    if available and endpoint["portId"] not in available:
+    if module and endpoint["portId"] not in available:
         report.error(f"{path}.portId",
                      f"节点 {node_id} 没有 {direction} 端口 "
                      f"{endpoint['portId']}。",

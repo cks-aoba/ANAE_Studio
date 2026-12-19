@@ -1,5 +1,13 @@
 # 2026-12-15 · M3-05b 真实模型生成与错误反馈（Programmer 自测；DeepSeek 真实验收通过，Qwen 额度耗尽）
 
+M3-05S 复用两份既有合成计划，Qwen 共请求 6 次。前两次无有效结果，随后各完成一次听评和一次比较。A 保留初稿，B 采用修订，1–3 秒 RMS 从 −36.9 变为 −30.7 dBFS。整段 RMS 匹配在这次实验后加入，仅离线验证。证据在本地 work/m3-05s/phase-fast。
+
+2026-12-18 · M3-05S 已移除独立听音按钮。模拟模型配合原生渲染验证了普通创作、受限修订、A/B 复听和候选选择。新版自动流程未做真实云端全链路验收。
+
+2026-12-18 · M3-05S Qwen 音频输入实测 3 次。纯音频盲测正确识别数量、强弱与音高顺序。两次规划通过校验，隔离测试图的第二声分别变化 −6.004 和 −2.996 dB，第一秒 PCM 保持一致。见[复测记录](development/m3-05s-acoustic-review.md)。
+
+2026-12-18 · M3-05S 双声修改保留第一秒 PCM，第二秒 RMS 降低 7.90 dB。五次揉纸修改仅两次生成可应用草稿，详见[实验记录](development/m3-05s-acoustic-review.md)。
+
 2026-12-18 · M3-05S 按规划、编辑、建图与修复阶段加载指导。142 项规划、109 项编辑、25 项编程和 4 项离线分析测试通过。新一轮 DeepSeek 双提示音测得两个活动区间。详见[复验记录](development/m3-05s-sound-quality.md)。
 
 2026-12-17 · M3-05S [第三版设计指南](development/sound-design-guide.md) 已接入，三题回归已渲染，双声间隔恢复，听评待做。[混合声源](development/hybrid-sound-sources.md) 仍为提案。
@@ -698,3 +706,10 @@ I-018（计划卡不做画布定位）。真实模型与人评未运行（无授
 证据：`work/m3-05/`（`browser-final/` 7/7 + 6 张截图、`reg-sound-planning2/`、`reg-agent-draft2/`、
 `audio-metrics.json`、`measure_audio.py`、`logs/` 全量日志）。未验证：真实模型与听评、新前端联调；
 未启动 M3-06。
+2026-12-18 · M3-05S 修复 Windows icacls 本地编码在 UTF-8 模式下造成的草稿启动异常。改为按字节匹配完整 SID。执行测试 22 项通过，模拟模型配合原生引擎完成建图与听评回归。
+
+2026-12-18 · M3-05S 两次实际失败计划回放。原计划把多个源接入同一输入，自动修正与计划一致性检查冲突。现对可明确转换的一次性声音计划插入独立混音器，为定时噪声安排分离的开关事件，使用现有 plan_operations 生成操作并走宿主校验和隔离构建。两份恢复工程分别为 21 节点 22 连线、23 节点 24 连线。重开后 WAV 逐字节一致，SHA-256 前缀 37e62bde119f4e、36956f6207f1b7。计划为原始模型结果，后续听评使用测试替身。规划 164、编程 25、局部编辑 109 项通过。未据此推断总体成功率或听感。
+
+2026-12-19 · M3-05S 本地混合实验。将 services/anae-api、packages/anae-core/python 和 work/m3-05s/research/_pydeps 加到 PYTHONPATH，用 .venv/Scripts/python -B scripts/sample-mix-lab.py 复现。4 个本地 PD 候选选出水流、机械和包装纸片段。逐层静音均改变输出，峰值 0.353，SDK 重开和 Studio API 渲染一致。来源在 work/m3-05s/mix/sources.json。角色和包络由实验脚本指定，尚未接入在线规划，未做听感验收。
+
+2026-12-19 · M3-05S 自动选材离线实验已替代四条固定编号。根据本地 45 条来源记录筛出 23 份录音，20 条许可条件不匹配，两条超过 10 MiB。23 份产生 17,722 个重叠窗口。沿用上一节环境，python scripts/sample_intake.py --fetch 可选下载，scripts/sample-mix-lab.py 离线联合选材并按静音差值压低过强声层。work/m3-05s/auto-mix 下有筛选报告、来源、工程及 WAV。两次渲染、保存重开、Studio HTTP 音频相同，sound-plan 170 项通过。仍依赖本地研究表和缓存，尚未接入聊天规划或听感验收。
