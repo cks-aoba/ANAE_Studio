@@ -65,12 +65,27 @@ class ReviewTests(unittest.TestCase):
     def test_difference(self):
         doc = {"graph": {"nodes": [{"id": "a", "moduleId": "anae.gain"},
                                    {"id": "b", "moduleId": "anae.mixer"}],
-                         "connections": [{"from": {"nodeId": "a"},
+                         "connections": [{"id": "a-wire", "from": {"nodeId": "a"},
                                           "to": {"nodeId": "b", "portId": "in1"}}]}}
         with patch.object(review, "_render", side_effect=[audio([100]*100), audio([50]*100)]):
             info = review.review(None, doc, {}, branches=True)
-        self.assertEqual(info["differences"], {"a": -6.0})
+        self.assertEqual(info["differences"], {"a-wire": -6.0})
         self.assertNotIn("差分", review.describe(info))
+
+    def test_non_gain_and_shared_mixer_inputs(self):
+        graph = {"nodes": [{"id": "res", "moduleId": "anae.modal-resonator"},
+                           {"id": "mix", "moduleId": "anae.mixer"}],
+                 "connections": [{"id": key, "from": {"nodeId": "res"},
+                                  "to": {"nodeId": "mix", "portId": key}}
+                                 for key in ["in1", "in2"]]}
+        self.assertEqual(list(review._branches(graph)), [("res","in1"), ("res","in2")])
+
+    def test_stage_loss(self):
+        from anae_agent.phase_review import stages
+        a = {"phases": stages([2000]*96000, None)}
+        b = {"phases": stages([2000]*48000+[0]*48000, None)}
+        self.assertTrue(review.loses_stage(a, b))
+        self.assertFalse(review.loses_stage(b, a))
 
     def test_expired_burst(self):
         nodes = [{"nodeId": "n", "moduleId": "anae.noise-burst", "parameters": {"duration": .01}},

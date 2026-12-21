@@ -10,6 +10,23 @@ class Slice:
     attack: float
     brightness: float
     motion: float
+    flatness: float = 0.
+    # Estimated high-band energy at speeds 0.5, 0.6, ..., 1.5.
+    brightness_curve: tuple = ()
+
+    def brightness_at(self, speed):
+        if not self.brightness_curve:
+            return self.brightness
+        if len(self.brightness_curve) != 11 or not .5 <= speed <= 1.5:
+            raise ValueError("Invalid playback curve")
+        position = speed*10-5
+        index = min(int(position), 9)
+        left, right = self.brightness_curve[index:index+2]
+        return left+(right-left)*(position-index)
+
+    def distance(self, target, speed=1.):
+        return sum((a-b)**2 for a,b in zip(
+            (self.attack, self.brightness_at(speed), self.motion, self.flatness), target))
 
 
 def scan(source, pcm, rate):
@@ -32,39 +49,56 @@ def scan(source, pcm, rate):
         if abs(y).max() >= .9999 or y.std() < .001:
             continue
         spectrum = abs(np.fft.rfft(y*np.hanning(len(y))))**2
-        bright = spectrum[round(2000*len(y)/rate):].sum()/max(spectrum.sum(), 1e-12)
+        # At speed s, 2 kHz in the result corresponds to 2 kHz / s in
+        # the source. Cache the response so Studio needs no FFT dependency.
+        tail = np.cumsum(spectrum[::-1])[::-1]
+        curve = tuple(round(float(tail[min(len(tail)-1, round(20000*len(y)/(rate*k)))]
+                                  / max(tail[0], 1e-12)), 6) for k in range(5, 16))
+        bright = curve[5]
         attack = max(0., (e[:10].max()-e[0])/e.max())
         motion = min(1., np.mean(abs(np.diff(e)))/e.mean())
-        yield Slice(source, i*step, min(original, len(y)), float(attack), float(bright), float(motion))
+        # Compare spectral texture in octave bands, avoiding a bias against
+        # dark recordings. Normalize the geometric/arithmetic ratio for noise.
+        bands = []
+        for low in (125, 250, 500, 1000, 2000, 4000):
+            if 2*low > rate/2:
+                continue
+            band = spectrum[round(low*len(y)/rate):round(2*low*len(y)/rate)]
+            power = band.mean() if len(band) else 0
+            if power > spectrum.mean()*1e-4:
+                bands.append(np.exp(np.log(band/power+1e-12).mean()))
+        flatness = min(1., float(np.median(bands))/.56) if bands else 0.
+        yield Slice(source, i*step, min(original, len(y)), float(attack),
+                    float(bright), float(motion), flatness, curve)
 
 
-def choose(slices, target, excluded=()):
-    """Target is (early attack, energy above 2 kHz, envelope variation)."""
-    if len(target) != 3 or not all(0 <= x <= 1 for x in target):
+def choose(slices, target, excluded=(), *, speed=1.):
+    """Target is (early attack, energy above 2 kHz, envelope variation[, flatness])."""
+    if len(target) not in (3, 4) or not all(0 <= x <= 1 for x in target):
         raise ValueError("Invalid acoustic target")
-    def distance(s):
-        return sum((a-b)**2 for a,b in zip((s.attack,s.brightness,s.motion),target))
-    return min((s for s in slices if s.source not in excluded), key=distance, default=None)
+    return min((s for s in slices if s.source not in excluded), key=lambda s: s.distance(target, speed), default=None)
 
 
-def assign(slices, targets):
+def assign(slices, targets, *, speeds=None):
     """Minimize total feature error with one distinct recording per role."""
     if not 1 <= len(targets) <= 8:
         raise ValueError("Expected one to eight layers")
+    speeds = [1.]*len(targets) if speeds is None else speeds
+    if len(speeds) != len(targets) or not all(.5 <= v <= 1.5 for v in speeds):
+        raise ValueError("Invalid playback speeds")
     groups = {}
     for clip in slices:
         groups.setdefault(clip.source, []).append(clip)
     states = {0: (0., [None]*len(targets))}
     for source in sorted(groups):
-        candidates = [choose(groups[source], t) for t in targets]
+        candidates = [choose(groups[source], t, speed=v) for t,v in zip(targets, speeds)]
         # Only extend previous states, so a recording cannot fill two roles.
         for mask, (cost, selection) in list(states.items()):
             for i, clip in enumerate(candidates):
                 new = mask | (1 << i)
                 if new == mask:
                     continue
-                features = (clip.attack, clip.brightness, clip.motion)
-                total = cost + sum((x-y)**2 for x,y in zip(features, targets[i]))
+                total = cost + clip.distance(targets[i], speeds[i])
                 if new not in states or total < states[new][0]:
                     updated = selection.copy()
                     updated[i] = clip

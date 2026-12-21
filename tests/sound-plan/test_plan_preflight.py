@@ -133,3 +133,13 @@ class Routing(unittest.TestCase):
         raw["layers"][0]["nodes"][1]["envelopes"]["gain"] = pts((0, .5), (.1, 0))
         unchanged = plan_preflight.validate_generated(raw, catalog=CATALOG, graph={})
         self.assertEqual(unchanged["layers"][0]["nodes"][0]["moduleId"], "anae.noise-burst")
+
+
+class UnbuiltLayerTests(unittest.TestCase):
+    def test_empty_layer_can_be_marked_unsupported(self):
+        plan = {"schemaVersion":"1.0", "intent":{"summary":"test",
+                "designType":"oneshot", "durationSeconds":4},
+                "layers":[{"layerId":"unbuilt", "name":"test", "role":"unresolved"}],
+                "connections":[], "output":None}
+        canonical = plan_preflight.validate_generated(plan, catalog=CATALOG, graph={})
+        self.assertFalse(canonical["layers"][0].get("nodes"))

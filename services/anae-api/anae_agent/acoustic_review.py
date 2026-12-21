@@ -104,11 +104,10 @@ def _render(sdk, document, seconds, cancel, deadline, muted=None):
     temp = created["value"]
     try:
         if muted:
+            # Disconnect just this mixer input in the disposable SDK session.
+            # Shared sources may still feed other paths.
             result = temp.apply_operations([
-                {"type": "parameter.set", "nodeId": muted, "parameterId": "gain", "value": 0},
-                {"type": "envelope.set", "nodeId": muted, "parameterId": "gain",
-                 "points": [{"timeSeconds": 0, "value": 0},
-                            {"timeSeconds": seconds, "value": 0}]}])
+                {"type": "connection.remove", "connectionId": muted}])
             if not result.get("ok"):
                 return None
         result = temp.render(durationSeconds=seconds, sampleRate=RATE, channels=1,
@@ -121,16 +120,30 @@ def _render(sdk, document, seconds, cancel, deadline, muted=None):
 
 
 def _branches(graph):
-    nodes = {n["id"]: n for n in graph.get("nodes", [])}
-    edges = graph.get("connections", [])
-    for key, node in nodes.items():
-        if node.get("moduleId") != "anae.gain":
-            continue
-        outputs = [e["to"]["nodeId"] for e in edges if e["from"]["nodeId"] == key]
-        if len(outputs) == 1 and nodes.get(outputs[0], {}).get("moduleId") == "anae.mixer":
-            if not any(e["to"]["nodeId"] == key and e["to"]["portId"] == "modulationIn"
-                       for e in edges):
-                yield key
+    mixers = {n["id"] for n in graph.get("nodes", []) if n.get("moduleId") == "anae.mixer"}
+    for edge in graph.get("connections", []):
+        dest = edge["to"]
+        if dest["nodeId"] in mixers and dest["portId"].startswith("in"):
+            yield edge["from"]["nodeId"], edge["id"]
+
+
+def loses_stage(before, after):
+    """Reject automatic changes that completely erase a previously active stage."""
+    for a, b in zip(before.get("phases", []), after.get("phases", [])):
+        if (a["seconds"] == b["seconds"] and a["rmsDbfs"] > -60
+                and b["crestDb"] is None):
+            return True
+    return False
+
+
+def duration(plan):
+    plan = plan or {}
+    intent = plan.get("intent") or {}
+    if intent.get("designType") == "procedural":
+        preview = (plan.get("procedural") or {}).get("previewSeconds")
+        if preview:
+            return float(preview)
+    return float(intent.get("durationSeconds") or 3)
 
 
 def review(sdk, document, plan, cancel=None, *, branches=False, preview=None):
@@ -141,7 +154,7 @@ def review(sdk, document, plan, cancel=None, *, branches=False, preview=None):
     try:
         if cancel is not None and cancel.is_set():
             return None
-        seconds = min(MAX_SECONDS, float(((plan or {}).get("intent") or {}).get("durationSeconds") or 3))
+        seconds = min(MAX_SECONDS, duration(plan))
         if not 0 < seconds <= MAX_SECONDS:
             return None
         wav = _render(sdk, document, seconds, cancel, deadline)
@@ -153,15 +166,18 @@ def review(sdk, document, plan, cancel=None, *, branches=False, preview=None):
         info["differences"] = {}
         if branches and info["energy"] and time.monotonic() < deadline:
             info.update(texture(pcm))
-            for key in list(_branches(document["graph"]))[:MAX_BRANCHES]:
+            for _, wire in list(_branches(document["graph"]))[:MAX_BRANCHES]:
                 if time.monotonic() >= deadline or (cancel is not None and cancel.is_set()):
                     break
-                raw = _render(sdk, document, seconds, cancel, deadline, key)
+                try:
+                    raw = _render(sdk, document, seconds, cancel, deadline, wire)
+                except Exception:
+                    continue
                 if raw:
                     quiet, _ = measure(raw)
                     if len(quiet) == len(pcm):
                         delta = sum((x-y)**2 for x, y in zip(pcm, quiet))
-                        info["differences"][key] = _db(math.sqrt(delta/info["energy"]))
+                        info["differences"][wire] = _db(math.sqrt(delta/info["energy"]))
         if preview is not None:
             preview.append(wav)
         return info
@@ -194,6 +210,6 @@ def describe(info, *, detailed=False):
             line += (f"约 1.5 kHz 一阶低通与残差在活动窗内的 RMS 相关系数 "
                      f"{info['correlation']}，频带有重叠。")
         if info["differences"]:
-            line += "单独静音各节点后输出差分相对全混音 RMS（dB，下限 -120）：" + str(info["differences"])
+            line += "逐条断开混音器输入连线后输出差分相对全混音 RMS（dB，下限 -120）：" + str(info["differences"])
             line += "。差分包含总线响应，仅作排查线索，不能断言可听性。"
     return line

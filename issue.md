@@ -404,3 +404,5 @@ AgentRightPanel 空态仅看 working 与 turns，useAgentChat 的 working 依赖
 ## I-041 · P1 · 复杂质感的多支路局部修改不稳定
 
 2026-12-18，Tech Leader 跟进。用户同时要求削弱铺底和增强短促细节时，模型可能只改细节、原样写回或超出包络预算。保留范围和点数校验。固定相同输入图复测，比较两路差分、活动窗反差与听评，加入持续背景反例。见[实验记录](docs/development/m3-05s-acoustic-review.md)。
+
+2026-12-20 · M3-05S P2。采样草稿的 Python 展示和历史图操作不包含宿主冻结的 WAV。单独运行脚本无法还原录音。当前请确认应用后保存 SoundGraph。后续给脚本视图增加绑定说明，并验证历史草稿的安全重建。

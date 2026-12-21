@@ -1411,9 +1411,15 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     draftPreviewLoading.value = true;
     draftPreviewError.value = null;
     try {
+      const plan = draft.plan;
+      const requested = plan?.intent.designType === "procedural"
+        ? plan.procedural?.previewSeconds ?? plan.intent.durationSeconds
+        : plan?.intent.durationSeconds;
+      const durationSeconds = requested && Number.isFinite(requested) && requested > 0
+        ? Math.min(requested, 60) : 3;
       const effective = draft.mode === "edit"
-        ? { durationSeconds: 1, side: wanted }
-        : { durationSeconds: 1 };
+        ? { durationSeconds, side: wanted }
+        : { durationSeconds };
       const rendered = await client.previewSoundDraft(scope.sessionId, draft.draftId,
                                                       effective);
       const url = URL.createObjectURL(rendered.wav);
@@ -2000,7 +2006,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       lastRouteAction.value = route.action;
       routing.value = false;
       if (route.action === "draft") {
-        return await startDraft(route.instruction || text, null, route.mode ?? null);
+        return await startDraft(text, null, route.mode ?? null);
       }
       return await sendChat({ ...input, text }, route.context);
     } catch (error) {

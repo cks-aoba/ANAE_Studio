@@ -8,7 +8,7 @@ def normalize(plan, catalog, graph):
         return False
     edges = plan["connections"]
     shared = plan["sharedNodes"]
-    nodes = {node["nodeId"]: node for layer in plan["layers"] for node in layer["nodes"]}
+    nodes = {node["nodeId"]: node for layer in plan["layers"] for node in (layer.get("nodes") or [])}
     nodes.update({node["nodeId"]: node for node in shared})
     used = set(nodes) | {e["connectionId"] for e in edges}
     for key in ("nodes", "connections"):
@@ -117,7 +117,7 @@ def normalize(plan, catalog, graph):
         start = (layer.get("time") or {}).get("startSeconds", 0)
         if not start or not required <= modules.keys():
             continue
-        for node in layer["nodes"]:
+        for node in (layer.get("nodes") or []):
             if node["moduleId"] != "anae.noise-burst" or node.get("envelopes"):
                 continue
             key = node["nodeId"]

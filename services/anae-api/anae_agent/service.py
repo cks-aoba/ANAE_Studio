@@ -300,9 +300,6 @@ class AgentService:
         if options.timeout_ms is not None:
             effective_timeout = min(int(options.timeout_ms), int(effective_timeout))
         provider = create_provider(resolved, timeout_ms=effective_timeout)
-        if provider_ref is not None:
-            provider_ref["provider"] = provider
-            provider_ref["cancel"] = provider.cancel
         from . import omni
         config = resolved.config
         listen = (bool(preview_wav) and (stage == "edit-plan" or comparison_only)
@@ -323,7 +320,17 @@ class AgentService:
             thinking=effective_thinking,
             response_format=response_format,
         )
+        if provider_ref is not None:
+            # A draft worker runs calls sequentially. Charge attempts, including
+            # failed requests, before entering the transport.
+            if provider_ref.get("remaining", 1) <= 0:
+                raise AgentError("INVALID_REQUEST", "本次草稿已用完模型请求预算。")
+            provider_ref["cancel"] = provider.cancel
         try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise AgentError("CANCELLED", "草稿生成已取消。")
+            if provider_ref is not None and "remaining" in provider_ref:
+                provider_ref["remaining"] -= 1
             response = (provider.generate(request, preview_wav=preview_wav) if listen
                         else provider.generate(request))
         except AgentError as error:
@@ -335,6 +342,9 @@ class AgentService:
                 raise AgentError("CANCELLED", "草稿生成已取消。") from None
             raise AgentError("PROVIDER_ERROR",
                              f"模型调用失败：{type(error).__name__}: {error}") from None
+        finally:
+            if provider_ref is not None:
+                provider_ref.pop("cancel", None)
         if cancel_event is not None and cancel_event.is_set():
             raise AgentError("CANCELLED", "草稿生成已取消。")
         return {

@@ -28,6 +28,29 @@ class ListeningTests(unittest.TestCase):
             node["moduleId"] = "anae.sample-player"
             self.assertFalse(omni.permitted(doc))
 
+    def test_failed_request_counts_and_releases_cancel_callback(self):
+        from anae_agent.errors import AgentError
+        settings = Mock()
+        settings.resolve.return_value = ResolvedProfile(ProfileConfig(
+            "p", "test", "cloud", "qwen-beijing", preset("qwen-beijing")["defaultBaseUrl"],
+            omni.MODEL), "dummy")
+        service = AgentService(settings=settings)
+        ref = {"remaining": 1}
+        def fail(request):
+            ref["cancel"]()
+            raise AgentError("READ_TIMEOUT", "timeout")
+        with patch("anae_agent.service.create_provider") as factory:
+            provider = factory.return_value
+            provider.generate.side_effect = fail
+            for expected in ("READ_TIMEOUT", "INVALID_REQUEST"):
+                with self.assertRaises(AgentError) as error:
+                    service.generate_once([{"role":"user", "content":"test"}],
+                                          provider_ref=ref, stage="plan")
+                self.assertEqual(error.exception.code, expected)
+                self.assertEqual(ref, {"remaining": 0})
+            provider.cancel.assert_called_once()
+            provider.generate.assert_called_once()
+
     def test_transport(self):
         url = preset("qwen-beijing")["defaultBaseUrl"]
         messages = [{"role": "system", "content": "system"}, {"role": "user", "content": "edit"}]
@@ -91,6 +114,19 @@ class ListeningTests(unittest.TestCase):
             samples, _ = measure(pair)
             self.assertEqual((samples[0], samples[-2]), expected)
             self.assertEqual(samples[-1], -expected[1]//2)
+
+    def test_late_action_survives_comparison(self):
+        from test_acoustic_review import audio
+        from anae_agent.acoustic_review import RATE, measure
+        base = [0]*(6*RATE)
+        changed = base.copy()
+        changed[51*RATE//10] = 3000
+        clip, seconds, start, covered = omni._pair(audio(base), audio(changed), match_level=True)
+        self.assertTrue(covered)
+        self.assertTrue(start <= 5.1 < start+seconds)
+        self.assertEqual(max(measure(clip)[0]), 3000)
+        changed[10] = 1000
+        self.assertFalse(omni._pair(audio(base), audio(changed), match_level=True)[3])
 
     def test_compare_audio(self):
         from test_acoustic_review import audio

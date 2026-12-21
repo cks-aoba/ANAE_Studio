@@ -175,6 +175,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     from anae_agent.service import AgentService
     from anae_agent import history as project_history
     from anae_agent import execution as execution_module
+    from anae_agent import recordings
     from anae_agent import programming as sdk_programming
     from anae_agent import acoustic_review, plan_preflight
     from anae_agent import planning as sound_planning
@@ -1880,10 +1881,14 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             }
 
         wiring_changes = []
+        library = recordings.library() if ctx.get("task_id") else None
+        targets = {}
 
         def adopt(body: Any, *, route: str,
                   generated: Optional[Mapping[str, Any]] = None) -> dict:
             if generated is not None:
+                targets.clear()
+                targets.update(recordings.extract(body, library))
                 body = sound_planning.prepare_model_plan(body, graph)
                 wiring_changes.clear()
                 canonical = plan_preflight.validate_generated(body, catalog=catalog, graph=graph, changes=wiring_changes)
@@ -1927,8 +1932,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             if cancel_event is not None and cancel_event.is_set():
                 raise sdk_programming.ProgrammingError("CANCELLED", "声音计划已取消。")
             prompt_started = time.monotonic()
+            recent = []
+            if ctx.get("conversation_id"):
+                try:
+                    recent = agent.conversation(ctx["conversation_id"]).get("messages") or []
+                except Exception:
+                    pass
             messages = sound_planning.build_plan_prompt(
-                instruction, catalog, graph, revision=revision)
+                instruction, catalog, graph, revision=revision, recent_messages=recent,
+                recording_guide=recordings.GUIDE if library else "")
             send("model.requested", {
                 "stage": "model", "phase": "plan",
                 "label": "请求模型制定声音设计计划", "attempt": 1,
@@ -1965,7 +1977,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 generated = agent.generate_once(
                     messages, profile_id=ctx.get("profile_id"), stage="plan",
                     cancel_event=cancel_event,
-                    provider_ref=ctx.get("provider_ref") or {})
+                    provider_ref=ctx.get("provider_ref"))
             except Exception as error:  # noqa: BLE001 - public error envelope
                 if cancel_event is not None and cancel_event.is_set():
                     raise sdk_programming.ProgrammingError(
@@ -2027,7 +2039,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     repaired = agent.generate_once(
                         repair_messages, profile_id=ctx.get("profile_id"),
                         stage="plan-repair", cancel_event=cancel_event,
-                        provider_ref=ctx.get("provider_ref") or {})
+                        provider_ref=ctx.get("provider_ref"))
                 except Exception as error:  # noqa: BLE001
                     if cancel_event is not None and cancel_event.is_set():
                         raise sdk_programming.ProgrammingError(
@@ -2074,7 +2086,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "designType": (plan.get("intent") or {}).get("designType"),
             "planId": plan["planId"], "planRevision": plan["planRevision"],
             "source": source, "durationMs": elapsed})
-        return {"plan": plan, "source": source, "calls": calls, "normalized": bool(wiring_changes),
+        return {"plan": plan, "source": source, "calls": calls,
+                "targets": targets, "library": library,
+                "normalized": bool(wiring_changes or targets),
                 "usage": usage_total, "requestId": request_id,
                 "createdAt": created_at, "latencyMs": elapsed,
                 "validationMs": elapsed}
@@ -2201,7 +2215,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 messages, profile_id=ctx.get("profile_id"), stage="edit-plan",
                 **({"preview_wav": preview[0]} if preview else {}),
                 cancel_event=cancel_event,
-                provider_ref=ctx.get("provider_ref") or {})
+                provider_ref=ctx.get("provider_ref"))
         except Exception as error:  # noqa: BLE001 - public error envelope
             if cancel_event is not None and cancel_event.is_set():
                 raise sdk_programming.ProgrammingError(
@@ -2349,7 +2363,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 repaired = agent.generate_once(
                     repair_messages, profile_id=ctx.get("profile_id"),
                     stage="plan-repair", cancel_event=cancel_event,
-                    provider_ref=ctx.get("provider_ref") or {})
+                    provider_ref=ctx.get("provider_ref"))
             except Exception as error:  # noqa: BLE001 - public error envelope
                 if cancel_event is not None and cancel_event.is_set():
                     raise sdk_programming.ProgrammingError(
@@ -2614,7 +2628,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "session": session, "session_id": session_id,
                 "conversation_id": body.get("conversationId"),
                 "task_id": task_id, "profile_id": profile_id,
-                "provider_ref": body.get("_providerRef") or {},
+                "provider_ref": body.get("_providerRef"),
             }, emit=emit, cancel_event=cancel_event)
             edit_plan = edit_stage["editPlan"]
             applied_plan = edit_stage["appliedPlan"]
@@ -2632,7 +2646,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "session": session, "session_id": session_id,
                 "conversation_id": body.get("conversationId"),
                 "task_id": task_id, "profile_id": profile_id,
-                "provider_ref": body.get("_providerRef") or {},
+                "provider_ref": body.get("_providerRef"),
                 "candidate_plan": body.get("candidatePlan"),
             }, emit=emit, cancel_event=cancel_event)
             plan = plan_stage["plan"]
@@ -2715,7 +2729,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 generated = agent.generate_once(
                     messages, profile_id=profile_id, stage="generate",
                     cancel_event=cancel_event,
-                    provider_ref=body.get("_providerRef") or {})
+                    provider_ref=body.get("_providerRef"))
                 model_calls += 1
                 usage = generated.get("usage") or {}
                 for key in usage_totals:
@@ -3058,7 +3072,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                         "reason": "plan_mapping",
                         "diagnosticCount": len(repair_diagnostics)})
                     continue
-                if attempt > 1:
+                if attempt > 1 and not attempt_differences:
                     emit("repair.completed", {
                         "stage": "repair", "label": "修正成功",
                         "attempt": attempt, "outcome": "repaired",
@@ -3104,9 +3118,34 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             raise sdk_programming.ProgrammingError(
                 "DRAFT_FAILED", "草稿生成没有完成。")
 
+        bundle = None
+        targets = {} if is_edit else plan_stage["targets"]
+        players = {op["node"]["id"] for op in operations if op["type"] == "node.add"
+                   and op["node"]["moduleId"] == "anae.sample-player"}
+        if players != set(targets):
+            raise sdk_programming.ProgrammingError("DRAFT_FAILED", "新增播放器缺少对应的选材目标。")
+        if targets:
+            emit("validation.started", {"stage": "validation", "attempt": attempt,
+                                        "label": "按听觉特征检索并绑定本地录音"})
+            bundle = recordings.resolve(plan_stage["library"], targets)
+            candidate = sdk.create_session(document)
+            if not candidate.get("ok"):
+                raise sdk_programming.ProgrammingError("DRAFT_FAILED", "无法创建采样草稿。")
+            temp = candidate["value"]
+            try:
+                applied = recordings.commit(temp, operations, bundle)
+                if not applied.get("ok") or temp.read_graph() != last_outcome.graph:
+                    raise sdk_programming.ProgrammingError("DRAFT_FAILED", "采样绑定未通过工程复核。")
+                last_outcome.document = temp.read_document()
+            finally:
+                sdk.close_session(temp.session_id)
         compare_calls = 0
         comparison_note = ""
-        if listening and not is_edit and omni.permitted(last_outcome.document):
+        provider_ref = body.get("_providerRef") or {}
+        can_compare = provider_ref.get("remaining", 2) >= 2
+        if listening and not is_edit and not can_compare and omni.permitted(last_outcome.document):
+            comparison_note = "剩余请求预算不足以完成修订和复听，保留初稿。"
+        if listening and not is_edit and can_compare and omni.permitted(last_outcome.document):
             clips = []
             initial_audio = acoustic_review.review(sdk, last_outcome.document, plan, cancel_event,
                                                    branches=True, preview=clips)
@@ -3150,13 +3189,16 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                         after = []
                         measured = acoustic_review.review(sdk, second.document, plan, cancel_event,
                                                           preview=after)
-                        if not measured or not measured["peak"] or measured["full_scale"]:
+                        if (not measured or not measured["peak"] or measured["full_scale"]
+                                or acoustic_review.loses_stage(initial_audio, measured)):
                             raise ValueError("Unsafe or missing preview")
                         verdict = listen_call("正在比较初稿与修订版", lambda: omni.judge(
                             agent, profile_id, instruction, clips[0], after[0], cancel_event,
                             body.get("_providerRef"), match_level=True))
                         opinion = verdict["content"].strip()[:350]
-                        if opinion.startswith("推荐新版"):
+                        if not verdict.get("coveredChanges") or acoustic_review.duration(plan) > 10:
+                            comparison_note += "复听未覆盖完整时长或全部改动，请试听完整草稿。"
+                        elif opinion.startswith("推荐新版"):
                             last_outcome, operations = second, revised
                             comparison_note = "采用修订版。" + opinion
                         else:
@@ -3244,10 +3286,10 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         diff = sdk_programming.graph_diff(graph, last_outcome.graph)
         candidate_clips = [] if is_edit and audio_clips and omni.permitted(last_outcome.document) else None
         review = acoustic_review.review(sdk, last_outcome.document, plan, cancel_event,
-                                        preview=candidate_clips)
+                                        branches=bool(bundle), preview=candidate_clips)
         if is_edit and audio_clips:
             comparison_note = "复听未完成，可手动试听两个版本。"
-            if candidate_clips and not (cancel_event and cancel_event.is_set()):
+            if candidate_clips and provider_ref.get("remaining", 1) > 0 and not (cancel_event and cancel_event.is_set()):
                 emit("model.requested", {"stage": "model", "phase": "audio-review",
                                          "label": "Qwen 正在复听原版与新版"})
                 compare_calls = 1
@@ -3267,7 +3309,14 @@ def create_app(*, module_catalog_path: Optional[str] = None,
 
         if cancel_event is not None and cancel_event.is_set():
             raise sdk_programming.ProgrammingError("CANCELLED", "已取消草稿复测。")
+        if bundle:
+            if not review or not review["energy"]:
+                raise sdk_programming.ProgrammingError("DRAFT_FAILED", "采样草稿未能渲染出有效声音，请检查声层和触发时间。")
+            summary = (f"已从本地音库选取 {len(targets)} 段录音，确认后随工程保存。"
+                       "本次仅做本地测量，未向模型发送音频。")
         evidence = acoustic_review.describe(review)
+        if bundle and review["differences"]:
+            evidence += "。混音支路静音差分（相对全混音 RMS，dB）" + str(review["differences"])
         if comparison_note:
             evidence += "\n\n听音反馈 · " + comparison_note
         if evidence:
@@ -3323,13 +3372,15 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 "budget": 1,
                 "params": planning_params,
             }
+        total_calls = (draft_call_limit - provider_ref["remaining"] if "remaining" in provider_ref
+                       else model_calls + planning_calls + compare_calls)
         execution_summary.update({
             "baseGraphRevision": base_revision["graphRevision"],
             "baseDefinitionRevision": base_revision["definitionRevision"],
             "graphId": base_revision["graphId"],
             "attempts": attempts,
             "repair": repair_summary,
-            "modelCalls": model_calls + planning_calls + compare_calls,
+            "modelCalls": total_calls,
             "planning": planning_summary,
             "generation": {"calls": model_calls, "budget": 2,
                            "repairCalls": max(0, len(attempts) - 1),
@@ -3398,7 +3449,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                 edit_plan["planMapping"] = mapping
                 edit_plan["draftId"] = draft_id
         with drafts_lock:
-            project_drafts[draft_id] = record
+            project_drafts[draft_id] = dict(record, _samples=bundle) if bundle else record
         trim_drafts()
         edit_record = None
         if is_edit:
@@ -3457,7 +3508,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "operations": list(operations),
             "generated": generated,
             "usage": usage_totals,
-            "modelCalls": model_calls + planning_calls + compare_calls,
+            "modelCalls": total_calls,
             "attempts": attempts,
             "execution": execution_summary,
             "plan": plan,
@@ -3481,9 +3532,12 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         task["startedAtEpoch"] = time.time()
 
         def emit(event_type: str, payload: dict) -> None:
+            if (event_type in ("model.requested", "plan.repair.started", "edit.plan.repair.started")
+                    and task["providerRef"]["remaining"] <= 0):
+                raise sdk_programming.ProgrammingError("INVALID_REQUEST", "本次草稿已用完模型请求预算。")
             draft_task_event(task, event_type, payload)
 
-        body = {**body, "_providerRef": task.get("providerRef") or {}}
+        body = {**body, "_providerRef": task["providerRef"]}
         try:
             result = _run_draft_pipeline(
                 entry, body, task_id=task["id"], emit=emit,
@@ -3673,6 +3727,12 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             return _not_found(f"edit {edit_id} is not available in this project.")
         return value_response({"edit": record})
 
+    # Plan + repair, build + repair, optional feedback + comparison.
+    try:
+        draft_call_limit = max(0, min(6, int(os.environ.get("ANAE_DRAFT_MODEL_CALL_LIMIT", "6"))))
+    except ValueError:
+        draft_call_limit = 0  # Invalid configuration must not expand the allowance.
+
     @app.post("/api/anae/v1/projects/{session_id}/agent/draft/tasks")
     def start_draft_task(session_id: str, body: dict = Body(default={})) -> JSONResponse:
         entry = session_for(session_id)
@@ -3713,7 +3773,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             "id": task_id, "sessionId": session_id,
             "conversationId": conversation_id, "status": "running",
             "events": [], "condition": threading.Condition(threading.RLock()),
-            "cancel": threading.Event(), "providerRef": {},
+            "cancel": threading.Event(), "providerRef": {"remaining": draft_call_limit},
             "createdAt": time.time(),
         }
         with draft_tasks_lock:
@@ -4106,12 +4166,19 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                     "code": "DRAFT_VALIDATION_FAILED",
                     "message": "草稿在当前工程状态下不再有效，请重新生成。",
                     "diagnostics": recheck}})
-            applied = session.apply_operations(
-                record["operations"],
-                command_id=f"agent-draft-{draft_id}",
-                expected_revision=current.get("graphRevision"),
-                record_history=True,
-            )
+            if record.get("_samples"):
+                applied = recordings.commit(
+                    session, record["operations"], record["_samples"],
+                    edit_id=f"agent-draft-{draft_id}",
+                    expected_graph_revision=current.get("graphRevision"),
+                    expected_definition_revision=current.get("definitionRevision"))
+            else:
+                applied = session.apply_operations(
+                    record["operations"],
+                    command_id=f"agent-draft-{draft_id}",
+                    expected_revision=current.get("graphRevision"),
+                    record_history=True,
+                )
             if not applied.get("ok"):
                 error = applied.get("error") or {}
                 diagnostics = sdk_programming.diagnostics_for_sdk_error(
@@ -4218,8 +4285,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         sample_rate = body.get("sampleRate", 48000)
         channels = body.get("channels", 1)
         if isinstance(duration, bool) or not isinstance(duration, (int, float)) \
-                or not (0 < duration <= 10):
-            return _bad_request("durationSeconds must be in (0, 10].")
+                or not (0 < duration <= 60):
+            return _bad_request("durationSeconds must be in (0, 60].")
         if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) \
                 or sample_rate <= 0:
             return _bad_request("sampleRate must be a positive integer.")
@@ -4251,7 +4318,8 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         draft_session = created["value"]
         try:
             if side == "candidate":
-                applied = draft_session.apply_operations(record["operations"])
+                applied = (recordings.commit(draft_session, record["operations"], record["_samples"])
+                           if record.get("_samples") else draft_session.apply_operations(record["operations"]))
                 if not applied.get("ok"):
                     error = applied.get("error") or {}
                     diagnostics = sdk_programming.diagnostics_for_sdk_error(

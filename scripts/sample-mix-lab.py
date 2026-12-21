@@ -1,70 +1,20 @@
-"""Local experiment. Run from repo root with anae, anae_agent, numpy and soundfile."""
-from sample_intake import collect
-import io
-
-
-def vorbis_stream(data):
-    # Wikimedia Ogg files can carry a separate Skeleton index stream.
-    offset, serial = 0, None
-    pages = []
-    while offset < len(data):
-        header = data[offset:offset+27]
-        if len(header) != 27 or header[:4] != b"OggS":
-            raise ValueError("Invalid Ogg page")
-        start = offset+27+header[26]
-        end = start+sum(data[offset+27:start])
-        if end > len(data):
-            raise ValueError("Truncated Ogg page")
-        if serial is None and data[start:start+7] == b"\x01vorbis":
-            serial = header[14:18]
-        if header[14:18] == serial:
-            pages.append(data[offset:end])
-        offset = end
-    return io.BytesIO(b"".join(pages))
-import hashlib
-import json
+"""Local mix experiment using the same screened index as Studio."""
 from pathlib import Path
+import json
 import numpy as np
 import soundfile as sf
 import anae
-from anae_agent.sample_search import scan, assign
+from sample_intake import collect
+from sample_library import index, decode
+from anae_agent.sample_search import assign
 
 out = Path("work/m3-05s/auto-mix")
 out.mkdir(exist_ok=True, parents=True)
 root = Path("work/m3-05s")
-pool, sources = [], {}
 files, report = collect(Path("docs/research/m3-05s/recordings.csv"),root/"research",root/"sample-cache")
 
 
-def decode(path, start=0, length=None):
-    raw = path.read_bytes()
-    stream = vorbis_stream(raw) if raw.startswith(b"OggS") else io.BytesIO(raw)
-    with sf.SoundFile(stream) as f:
-        if not (8000 <= f.samplerate <= 96000 and f.channels <= 2 and 0 < f.frames <= 360*f.samplerate):
-            raise ValueError("unsupported audio dimensions")
-        f.seek(start)
-        frames = min(f.frames-start, length or f.samplerate*30)
-        return f.read(frames, always_2d=True).mean(axis=1), f.samplerate, f.frames
-
-
-for row,path,entry in files:
-    key = row["candidate_id"]
-    try:
-        from dataclasses import replace
-        clips, offset = [], 0
-        while True:
-            mono, rate, total = decode(path, offset)
-            clips.extend(replace(c, start=c.start+offset) for c in scan(key, mono, rate))
-            offset += len(mono)
-            if offset >= total or not len(mono):
-                break
-        if not clips:
-            raise ValueError("no usable windows")
-        entry["windows"] = len(clips)
-        pool.extend(clips)
-        sources[key] = path, rate, row
-    except (ValueError,RuntimeError,OSError) as exc:
-        entry["reason"] = str(exc)
+pool, sources = index(files)
 (out/"screening.json").write_text(json.dumps(report,indent=2),encoding="utf8")
 print(len(sources),len(pool))
 

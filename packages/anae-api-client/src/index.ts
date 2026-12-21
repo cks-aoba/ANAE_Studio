@@ -1439,6 +1439,7 @@ export interface AneApiClient {
   applySoundDraft(sessionId: string, draftId: string,
                   request?: { readonly expectedGraphRevision?: number }): Promise<AgentDraftApplied>;
   /** Render an unapplied draft with the native engine (no project change). */
+  /** Draft preview accepts 0 < durationSeconds <= 60. Both sides use the same length. */
   previewSoundDraft(sessionId: string, draftId: string,
                     options?: { readonly durationSeconds?: number;
                                 readonly sampleRate?: number;

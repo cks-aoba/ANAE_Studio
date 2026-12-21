@@ -37,3 +37,26 @@ M3-05S 分段听评。Agent、API 和测试范围内，补齐渲染分段测量�
 在 scripts、anae_agent 和 tests/sound-plan 内替换候选编号白名单。按已登记许可与用途、来源、大小、摘要、解码结果及片段质量筛选，记录跳过理由。仅缓存公开来源到 work，验证重跑复用、去重、静音反例和工程重开，不上传录音。
 
 2026-12-19 · M3-05S 自动选材离线实验已替代四条固定编号。根据本地 45 条来源记录筛出 23 份录音，20 条许可条件不匹配，两条超过 10 MiB。23 份产生 17,722 个重叠窗口。沿用上一节环境，python scripts/sample_intake.py --fetch 可选下载，scripts/sample-mix-lab.py 离线联合选材并按静音差值压低过强声层。work/m3-05s/auto-mix 下有筛选报告、来源、工程及 WAV。两次渲染、保存重开、Studio HTTP 音频相同，sound-plan 170 项通过。仍依赖本地研究表和缓存，尚未接入聊天规划或听感验收。
+
+## Studio 采样草稿接入
+范围为 services/anae-api、scripts、tests/sound-plan、契约和进度记录。离线从已审核缓存生成独立本地音库，运行时只接受宿主配置的库。模型规划阶段按节点提出听觉目标和速度，宿主校验后剥离私有字段，沿用 SoundPlan v1。隔离进程只建图，宿主复核后在临时会话绑定片段。试听与确认复用同一份冻结资产，确认时通过 SDK 单次提交。验证模拟模型、实际原生渲染、撤销重做、保存重开、过期和损坏库。保持外发限制。
+
+### 2026-12-20 实施与验证
+
+1. 在仓库根目录沿用自动选材实验的 PYTHONPATH，执行 .venv/Scripts/python -B -X utf8 scripts/sample_library.py。仅用本机已审核缓存，生成 work/m3-05s/studio-library/index.json 和 23 份 PCM。共 17,722 个重叠窗口。作者、许可记录、来源与摘要留在本地索引。构建依赖研究资料和 numpy、soundfile，服务只需要生成的本地音库。该库不随仓库发布。
+2. 设置 ANAE_SAMPLE_LIBRARY 为上述目录绝对路径后启动 Studio。模型可补充频谱平坦度，按倍频程计算几何均值与算术均值之比并取中位数。在固定 attack=0.12、brightness=0.01、motion=0.1 的测试中，未指定时命中洗碗机，flatness=0.9 时命中雨打窗户。只验证检索差异。
+3. 运行 unittest discover -s tests/sound-plan，175 项通过。设置 ANAE_TEST_LIBRARY 指向真实库后重跑 test_planning_pipeline.PlanDrivenPipelineTest.test_recording，验证隔离建图、确认前无修改、单步撤销重做、关闭重开及 WAV 一致性。另跑 programming 25 项通过，iterative-edit 109 项通过，agent-history 85 项通过、1 项跳过。
+4. 本地 work/m3-05s/check_studio.py 用模拟 Provider、真实 Studio dist 和浏览器，输入需求、加载试听、点击应用、通过 API 保存。证据在 studio-library 下。1.4 秒窗口中，纯 DSP、林道脚步激励模态共振、雨声纹理分别为 -19.2、-18.5、-6.2 dBFS 峰值。未作等响主观比较。模拟计划只验证路径，不代表模型理解能力。
+5. 本轮仅支持异步新建时选材。已应用的工程可独立重开。未应用的片段保留在服务进程内，单独重放草稿图操作或展示的 Python 不能恢复录音。未验证真实模型、自由题、后续换源和采样听评。保持外发拦截。
+
+## Agent 听评与选材首批改进
+依据 [能力审计](../m3-05s-agent-audit.md)。范围为 services/anae-api、Studio Agent、API Client、scripts、tests 和对应契约、进度记录。用现有 SDK 和本地库验证按计划时长试听、晚动作差异覆盖、取消与需求保留、变速后的选材复排。运行离线测试、构建及模拟模型浏览器验证。保留外发保护和确认应用。
+
+### 2026-12-20 首批结果
+
+- Studio 直接转交用户原文，规划另取最近对话。新建和编辑按计划试听，程序化优先 previewSeconds，缺省 3 秒，最高 60 秒。声学分析和音频外发仍限前 10 秒。模型对比以 10 ms 计算差异，在同一时间区间各截取至多 4.75 秒。分散改动无法完整覆盖、计划过长或先前显著的阶段变成数字静音时不自动替换。六秒三动作原生复现中，去掉 5.1 秒动作后 A/B 已区别于 A/A。
+- 支路分析改为在临时 SDK 会话逐条移除混音器输入连接。原混合工程两路差分为 -0.5 和 -9.7 dB，合成对照为 -1.0 和 -6.9 dB。差分包含总线响应，不能直接断言掩蔽。单一声源无混音器时不报告支路差分。
+- 重建 23 条录音索引，在 11 个速度点预估变速后的亮度。以 attack/brightness/motion[/flatness] 六组目标 (.8,.3,.5)、(.12,.01,.1,.9)、(.4,.1,.2)、(.7,.6,.3)、(.2,.5,.15)、(.4,.2,.7) 分别测试 .5/.7/.85/1.25/1.5 倍速。保持其他评分相同，原速选材与速度感知选材分别经过 excerpt，按输出采样率对 WAV 做 Hann 窗 FFT。2 kHz 以上能量占比平均绝对误差从 .07333 降为 .01940，22 组改善、6 组持平、2 组恶化。只测亮度，未覆盖完整混音或盲听。
+- 修复取消回调引用及释放，避免声层无节点时报 KeyError。异步草稿模型尝试默认最多 6 次，独立路由不计入。用模拟服务设 ANAE_DRAFT_MODEL_CALL_LIMIT=1，规划后请求数为 1，建图调用按预算拦截。未测云端取消与计费。
+- Python unittest discover 分别运行 sound-plan 183、project-history 67、iterative-edit 109、agent-provider 84、programming 25 项通过。npm run build:editor 成功。Node tests/anae-editor 下 agent、sound-plan、iterative 相关及 tests/agent 共 175 项通过。本机 check_duration.py 通过真实 Studio、模拟 Provider 验证混合 12 秒、纯采样 1.4 秒、纯 DSP 6 秒的浏览器音频时长、应用和保存。长时测试用于检查播放范围，不代表全程有声。
+- 后续重点为声层级候选替换、完整混音比较、用户硬约束及未见题验证。采样云端听评仍关闭。

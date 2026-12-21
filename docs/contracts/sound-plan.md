@@ -412,3 +412,13 @@ JSON 模式、6000 tokens）；修复后仍须完整解析与校验，通过则�
 - `GET /agent/plans` 仍返回原计划（映射为当前图）；完整修改历程在 `GET /agent/edits` 与历史
   `edits[]` 中。映射只证明结构对应，不证明听感；`targets.parameters` 在参数被包络自动化时
   只改静态值可能不改变听感，宿主会给出 `EDIT_PARAMETER_UNDER_ENVELOPE` 非阻断提示。
+
+### Studio local recording hints (private planner extension)
+
+When the host enables a trusted v2 library via ANAE_SAMPLE_LIBRARY, the asynchronous creation planner may include sampleTarget on at most four layer nodes of type anae.sample-player. Example for a node alongside parameters and envelopes
+
+    "sampleTarget": {"attack":0.8,"brightness":0.2,"motion":0.4,"flatness":0.7,"speed":0.8}
+
+Attack, brightness, motion and optional flatness are finite numbers in [0,1]. Speed is in [0.5,1.5] and changes pitch and duration together. No extra keys, paths, URLs, or asset references are accepted in the target. The host consumes the hint before public v1 validation. It projects the validated plan to graph operations and verifies the isolated build. The host then resolves distinct recordings, verifies PCM hashes and freezes WAV assets for preview and confirmation. Confirmation commits graph.apply, asset.put and metadata.set in one revision-checked SDK transaction. The embedded asset name encodes the source SHA-256 prefix, start frame, frame count and speed. The local index retains provenance. Draft operations alone describe only the graph. Public SoundPlan v1 and HTTP types remain unchanged. Recorded audio remains excluded from cloud review.
+
+The brightness target describes high-band energy at the requested speed. New local v2 indexes include an optional eleven-point brightness_curve sampled at 0.5–1.5x. The host interpolates this estimate before joint source assignment. Existing indexes without the curve retain original-speed scoring until rebuilt.

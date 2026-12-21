@@ -543,6 +543,8 @@ def build_plan_prompt(instruction: str,
                       catalog: Sequence[Mapping[str, Any]],
                       graph: Mapping[str, Any], *,
                       revision: Optional[Mapping[str, Any]] = None,
+                      recording_guide: str = "",
+                      recent_messages: Sequence[Mapping[str, Any]] = (),
                       context_note: str = "") -> List[dict]:
     """Messages for the single planning call.
 
@@ -572,6 +574,14 @@ def build_plan_prompt(instruction: str,
         "output": summary.get("output"),
     }, ensure_ascii=False, separators=(",", ":"))
     extra = f"\n补充上下文：{context_note.strip()}\n" if context_note.strip() else ""
+    if recent_messages:
+        extra += ("旧对话仅用于理解指代，冲突时遵循用户最新需求。\n"
+                  + _recent_text(recent_messages) + "\n")
+    schema = PLAN_MODEL_SCHEMA
+    if recording_guide:
+        schema = schema.replace("node：nodeId,", "node：sampleTarget?（仅录音节点必填）, nodeId,")
+    else:
+        recording_guide = "当前无录音库，不要新增 anae.sample-player。"
     return [
         {"role": "system", "content": PLAN_SKILL + "\n" + _support_text() + "\n" + sound_design.guidance()},
         {"role": "user", "content": (
@@ -580,7 +590,7 @@ def build_plan_prompt(instruction: str,
             f"当前工程（紧凑视图，不要删除或改写既有节点）：\n{project_text}\n\n"
             f"可用模块目录（唯一允许的来源，id@version 必须精确匹配）：\n"
             f"{CATALOG_BEGIN}\n{_catalog_text(catalog)}\n{CATALOG_END}\n\n"
-            f"{PLAN_MODEL_SCHEMA}\n\n{PLAN_SCHEMA_EXAMPLE}\n\n"
+            f"{schema}\n{recording_guide}\n{PLAN_SCHEMA_EXAMPLE}\n\n"
             f"{_catalog_limit_text(catalog)}\n{plan_preflight.capabilities(catalog)}\n\n"
             "请按 skill 与上方字段表只输出 {\"summary\": ..., \"plan\": ...} 一个 JSON 对象；"
             "不要 Markdown、不要解释。")},

@@ -264,3 +264,7 @@ DPAPI-protected profile file.
 - 草稿任务事件新增 `plan.repair.started`、`plan.repaired`、`plan.failed`；`model.completed` 新增 `finishReason`、`reasoningChars`（仅计数）。计划阶段最多 2 次调用（首轮 + 1 次自动修复），修复后仍完整校验；失败不写工程。字段与顺序见 [agent-execution-events.md](agent-execution-events.md) §5.3.1。
 - 草稿失败响应/终态事件的 `error` 可带 `detail`（脱敏），并区分 `PLAN_EMPTY_CONTENT`、`PLAN_JSON_MISSING`、`PLAN_JSON_INVALID`、`PLAN_NOT_OBJECT`、`PLAN_WRONG_KIND`、`PLAN_INVALID`、`EDIT_PLAN_*`、`DRAFT_VALIDATION_FAILED`、`DRAFT_REPAIR_BUDGET_EXHAUSTED` 等代码；`retryable` 供 UI 决定操作，不改变既有 HTTP 状态映射。
 - 计划/编辑计划/草稿的 `model.params` 增加 `thinking`、`thinkingSource`、`timeoutMs`、`timeoutSource`、`jsonMode`；`maxTokensSource` 可为 `default-thinking`（加性字段，旧响应仍合法）。
+
+### Draft preview duration
+
+POST /api/anae/v1/projects/{sid}/agent/drafts/{draftId}/preview accepts a finite durationSeconds in (0, 60], default 1. Studio requests the declared duration or procedural preview length, with a 3 s fallback. The same duration applies to base and candidate. Audio uploads retain their own shorter limit.
