@@ -17,6 +17,8 @@ ANAE 有**五类互不相同的版本号**，不要同步升：
 这些值（含前端文档页读取的共享版本模块），任何一处漂移都会让检查失败；CI 与测试套件
 都会跑它。
 
+M3-04 的 SoundPlan 与 M3-05 的 SoundEditPlan 使用版本化契约 （`schemaVersion: "1.0"` 与 `$id` URN：`urn:anae:contract:sound-plan:v1`、`urn:anae:contract:sound-edit-plan:v1`），只做加性演进；未知版本按只读保留。
+
 M3-01 新增的 Agent 合同使用自己的代际字符串 `anae-agent/1`，M3-03 的执行任务协议使用 `anae-execution/1`（见[执行契约](contracts/agent-script-execution.md)）（见
 [模型 Provider](contracts/agent-model-provider.md)），不属于上面五条版本线，也不随产品
 版本升级；只有事件或 API 的破坏性变化才改它。

@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from . import model_params
 from .config import SettingsStore
 from .contracts import ModelRequest, ChatMessage, ProfileConfig
 from .conversations import ConversationRuns
@@ -237,7 +238,9 @@ class AgentService:
     # -- one-shot structured generation (M3-02c) ------------------------
 
     def generate_once(self, messages: Sequence[Mapping[str, Any]], *,
+                      preview_wav: Optional[bytes] = None, comparison_only: bool = False,
                       profile_id: Optional[str] = None,
+                      stage: Optional[str] = None,
                       max_tokens: Optional[int] = None,
                       temperature: Optional[float] = None,
                       timeout_ms: int = 90_000,
@@ -255,10 +258,6 @@ class AgentService:
         if cancel_event is not None and cancel_event.is_set():
             raise AgentError("CANCELLED", "草稿生成已取消。")
         resolved = self.settings.resolve(profile_id)
-        provider = create_provider(resolved)
-        if provider_ref is not None:
-            provider_ref["provider"] = provider
-            provider_ref["cancel"] = provider.cancel
         system: Optional[str] = None
         chat: list[ChatMessage] = []
         for item in messages:
@@ -273,20 +272,67 @@ class AgentService:
             else:
                 chat.append(ChatMessage(role=role, content=content))
         options = resolved.config.options
-        effective_max_tokens = max_tokens if max_tokens is not None else options.max_output_tokens
-        effective_temperature = temperature if temperature is not None else options.temperature
+        # M3-05a/05b: one precedence chain for every structured task. Explicit
+        # arguments stay supported for callers that are not stage-based; the
+        # preferred path is `stage=` so the user's profile settings win over
+        # task defaults and the server's per-stage safety bounds are applied.
+        params: Optional[Dict[str, Any]] = None
+        if stage is not None:
+            params = model_params.resolve_model_parameters(options, stage)
+            effective_max_tokens = params["maxTokens"]
+            effective_temperature = params["temperature"]
+            effective_thinking = params["thinking"]
+            effective_timeout = params["timeoutMs"]
+            response_format = ({"type": "json_object"}
+                               if params.get("jsonMode") else None)
+        else:
+            effective_max_tokens = (max_tokens if max_tokens is not None
+                                    else options.max_output_tokens)
+            effective_temperature = (temperature if temperature is not None
+                                     else options.temperature)
+            effective_thinking = options.thinking
+            if comparison_only and effective_thinking is None and resolved.config.preset in ("qwen", "qwen-beijing"):
+                effective_thinking = False
+            effective_timeout = options.timeout_ms or timeout_ms
+            response_format = None
+        # A profile timeout is the user's explicit upper bound; a stage timeout
+        # applies only when the profile did not set one.
+        if options.timeout_ms is not None:
+            effective_timeout = min(int(options.timeout_ms), int(effective_timeout))
+        provider = create_provider(resolved, timeout_ms=effective_timeout)
+        from . import omni
+        config = resolved.config
+        listen = (bool(preview_wav) and (stage == "edit-plan" or comparison_only)
+                  and omni.supports(config))
+        if preview_wav and not listen and comparison_only:
+            raise AgentError("INVALID_REQUEST", "听音模型配置已变化。")
+        if listen and not comparison_only:
+            system = (system or "") + omni.GUIDE
         request = ModelRequest(
             model=resolved.config.model_id,
             messages=chat,
             system=system,
             temperature=effective_temperature,
             max_tokens=effective_max_tokens,
+            top_p=(None if params is None else params.get("topP")),
             stream=False,
-            timeout_ms=options.timeout_ms or timeout_ms,
-            thinking=options.thinking,
+            timeout_ms=effective_timeout,
+            thinking=effective_thinking,
+            response_format=response_format,
         )
+        if provider_ref is not None:
+            # A draft worker runs calls sequentially. Charge attempts, including
+            # failed requests, before entering the transport.
+            if provider_ref.get("remaining", 1) <= 0:
+                raise AgentError("INVALID_REQUEST", "本次草稿已用完模型请求预算。")
+            provider_ref["cancel"] = provider.cancel
         try:
-            response = provider.generate(request)
+            if cancel_event is not None and cancel_event.is_set():
+                raise AgentError("CANCELLED", "草稿生成已取消。")
+            if provider_ref is not None and "remaining" in provider_ref:
+                provider_ref["remaining"] -= 1
+            response = (provider.generate(request, preview_wav=preview_wav) if listen
+                        else provider.generate(request))
         except AgentError as error:
             if cancel_event is not None and cancel_event.is_set():
                 raise AgentError("CANCELLED", "草稿生成已取消。") from None
@@ -296,9 +342,13 @@ class AgentService:
                 raise AgentError("CANCELLED", "草稿生成已取消。") from None
             raise AgentError("PROVIDER_ERROR",
                              f"模型调用失败：{type(error).__name__}: {error}") from None
+        finally:
+            if provider_ref is not None:
+                provider_ref.pop("cancel", None)
         if cancel_event is not None and cancel_event.is_set():
             raise AgentError("CANCELLED", "草稿生成已取消。")
         return {
+            **({"audioAttached": True} if listen else {}),
             "content": response.content,
             "model": response.model or resolved.config.model_id,
             "provider": response.provider or resolved.provider_label,
@@ -307,6 +357,11 @@ class AgentService:
             "latencyMs": response.latency_ms,
             "firstTokenMs": response.first_token_ms,
             "profileId": resolved.id,
+            # M3-05a: the parameters the provider really received.
+            "params": params,
+            # M3-05b: sanitized response facts used by task diagnostics and the
+            # plan-repair decision (never the hidden reasoning text itself).
+            "reasoningChars": len(response.reasoning or ""),
         }
 
 

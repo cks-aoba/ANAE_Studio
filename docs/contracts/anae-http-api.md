@@ -229,3 +229,42 @@ frozen in [agent-execution-events.md](agent-execution-events.md). Every response
 still carries `Cache-Control: no-store`, and the service remains single-process:
 settings, conversations and statistics are in memory except for the
 DPAPI-protected profile file.
+
+## M3-05 多轮局部编辑接口（加性）
+
+全部复用现有 Agent 草稿会话；详细字段、时序与样例见
+[SoundEditPlan](sound-edit-plan.md) 与 [新前端对接材料](../development/m3-05-frontend-handoff.md)。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `POST /projects/{sid}/agent/route` | 响应新增 `mode: "create"\|"edit"\|null`；`action="draft"` 时服务端按 `(sid, instruction)` 记住该结论 120 秒 |
+| `POST /projects/{sid}/agent/draft/tasks` | 请求新增可选 `mode`；响应新增 `mode`；失败码 `EDIT_*` |
+| `GET .../agent/draft/tasks/{taskId}/events` | 新增 `edit.*` 事件（见执行事件契约 §7） |
+| `POST .../agent/draft`（同步） | 请求新增可选 `mode`；`mode="edit"` 时走同一编辑管线，响应带 `mode`/`editId`/`editPlan`/`editScope`/`editDiff` |
+| `GET /projects/{sid}/agent/edits` | 编辑记录列表（内存 + 已保存历史，按当前历史代际与清空墓碑过滤）；M3-05a 加性字段 `historyGeneration` |
+| `GET /projects/{sid}/agent/edits/{editId}` | 新增：单条编辑记录 |
+| `POST .../agent/drafts/{draftId}/apply` | 响应新增 `mode`、`editId`、`edit`；编辑草稿不改变原 SoundPlan 正文/`appliedRevision`；过期 409、重复 422 |
+| `DELETE .../agent/drafts/{draftId}` | 响应新增 `mode`、`editId`、`edit`；编辑记录变 `discarded` |
+| `POST .../agent/drafts/{draftId}/preview` | 请求新增可选 `side: "base"\|"candidate"`（默认 `candidate`）；响应头新增 `X-ANAE-Preview-Side`、`X-ANAE-Preview-Sample-Rate`、`X-ANAE-Preview-Channels`、`X-ANAE-Preview-Duration-Seconds`；过期 409、已非待定 422 |
+| `PUT /projects/{sid}/project-history` | 请求结构不变；`bundle.edits` 为可选数组；服务端合并本项目编辑记录、给对应草稿标 `mode/editId`，并保护原计划生命周期字段（`status`/`draftId`/`appliedRevision`）不被编辑草稿覆盖；响应新增 `edits` 计数；M3-05a 起清空墓碑会丢弃客户端旧 bundle 中已清除的 edits/plans/drafts/conversations/runs，旧窗口保存不能复活 |
+| `DELETE /projects/{sid}/project-history` | 响应新增 `historyGeneration`、`clearedEditIds`；清空递增历史代际并丢弃该工程身份全部窗口的内存计划/编辑（未保存工程清空同样失效内存，`removed:false`）；历史文件仍只删除本项目文件 |
+
+模型生成参数（M3-05a）：路由/计划/编辑计划/生成统一按「服务端安全上限 > 用户 profile 设置（越界钳制并在 `model.params.clamped` 上报）> 任务默认值」解析；实际值写入计划 `model.params` 与草稿 `execution.planning.params`/`execution.generation.params`。编辑草稿响应新增 `editDisplay`（真实单位与当前值、声层、保留/共享影响）与 `modelParams`；`edit.started` 事件新增 `referenceEdit`/`editHistoryCount`。
+
+错误与状态：`REVISION_CONFLICT` 409；`DRAFT_NOT_PENDING` 422；`EDIT_CLARIFICATION`、
+`EDIT_LOCKED`、`EDIT_SCOPE_VIOLATION`、`EDIT_CANDIDATE_UNRENDERABLE`、
+`EDIT_SHARED_IMPACT_*` 等在任务流中以 `draft.failed.error.code` 返回，同步路由返回 422
+（`EDIT_LOCKED`/`EDIT_UNSUPPORTED_VERSION` 等按 `STATUS` 映射）。跨工程访问其它会话的
+`draftId`/`editId` 返回 404；`draft`/`edit` 记录始终绑定 `sessionId`。
+
+## M3-05b 真实模型与错误反馈（加性）
+
+- Agent 结构化阶段默认关闭思考、按 preset 使用 JSON 模式、按阶段设置 maxTokens/超时；字段与默认值见 [agent-model-provider.md](agent-model-provider.md) §2.1。
+- 新增 Provider 错误码 `EMPTY_CONTENT`（502，可重试，`detail` 仅脱敏事实）；等待响应超时为 `READ_TIMEOUT`（504），不再误报 `CONNECT_TIMEOUT`。
+- 草稿任务事件新增 `plan.repair.started`、`plan.repaired`、`plan.failed`；`model.completed` 新增 `finishReason`、`reasoningChars`（仅计数）。计划阶段最多 2 次调用（首轮 + 1 次自动修复），修复后仍完整校验；失败不写工程。字段与顺序见 [agent-execution-events.md](agent-execution-events.md) §5.3.1。
+- 草稿失败响应/终态事件的 `error` 可带 `detail`（脱敏），并区分 `PLAN_EMPTY_CONTENT`、`PLAN_JSON_MISSING`、`PLAN_JSON_INVALID`、`PLAN_NOT_OBJECT`、`PLAN_WRONG_KIND`、`PLAN_INVALID`、`EDIT_PLAN_*`、`DRAFT_VALIDATION_FAILED`、`DRAFT_REPAIR_BUDGET_EXHAUSTED` 等代码；`retryable` 供 UI 决定操作，不改变既有 HTTP 状态映射。
+- 计划/编辑计划/草稿的 `model.params` 增加 `thinking`、`thinkingSource`、`timeoutMs`、`timeoutSource`、`jsonMode`；`maxTokensSource` 可为 `default-thinking`（加性字段，旧响应仍合法）。
+
+### Draft preview duration
+
+POST /api/anae/v1/projects/{sid}/agent/drafts/{draftId}/preview accepts a finite durationSeconds in (0, 60], default 1. Studio requests the declared duration or procedural preview length, with a 3 s fallback. The same duration applies to base and candidate. Audio uploads retain their own shorter limit.

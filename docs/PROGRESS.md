@@ -1,3 +1,63 @@
+# 2026-12-15 · M3-05b 真实模型生成与错误反馈（Programmer 自测；DeepSeek 真实验收通过，Qwen 额度耗尽）
+
+M3-05S 复用两份既有合成计划，Qwen 共请求 6 次。前两次无有效结果，随后各完成一次听评和一次比较。A 保留初稿，B 采用修订，1–3 秒 RMS 从 −36.9 变为 −30.7 dBFS。整段 RMS 匹配在这次实验后加入，仅离线验证。证据在本地 work/m3-05s/phase-fast。
+
+2026-12-18 · M3-05S 已移除独立听音按钮。模拟模型配合原生渲染验证了普通创作、受限修订、A/B 复听和候选选择。新版自动流程未做真实云端全链路验收。
+
+2026-12-18 · M3-05S Qwen 音频输入实测 3 次。纯音频盲测正确识别数量、强弱与音高顺序。两次规划通过校验，隔离测试图的第二声分别变化 −6.004 和 −2.996 dB，第一秒 PCM 保持一致。见[复测记录](development/m3-05s-acoustic-review.md)。
+
+2026-12-18 · M3-05S 双声修改保留第一秒 PCM，第二秒 RMS 降低 7.90 dB。五次揉纸修改仅两次生成可应用草稿，详见[实验记录](development/m3-05s-acoustic-review.md)。
+
+2026-12-18 · M3-05S 按规划、编辑、建图与修复阶段加载指导。142 项规划、109 项编辑、25 项编程和 4 项离线分析测试通过。新一轮 DeepSeek 双提示音测得两个活动区间。详见[复验记录](development/m3-05s-sound-quality.md)。
+
+2026-12-17 · M3-05S [第三版设计指南](development/sound-design-guide.md) 已接入，三题回归已渲染，双声间隔恢复，听评待做。[混合声源](development/hybrid-sound-sources.md) 仍为提案。
+
+2026-12-17 · M3-05S 已移除按物体选配方的逻辑。三题首轮人评未通过。远处轰鸣偏好开启指导，纸声均未辨认，双声均未分开。[声音设计资料](development/sound-design-references.md)。详见 [实验记录](development/m3-05s-sound-quality.md)。
+
+2026-12-15 · M3-05c 洗衣机真实生成与局部编辑通过，待用户听评。DeepSeek 通过独立加密配置副本运行，原 5199 保留。最终 8 秒、18 节点 16 连线，四声层，水声增益 0.16→0.14，保存重开一致。电机两路先混音后滤波，与计划直连有差异，保留 partial。
+
+基线 9345945，沿用 `feat/m3-05-iterative-editing`，未提交、未推送、未切换分支、未占用 5199、未触碰 `work/tl-05*`，未进入 M3-06。报告：[m3-05b-real-model.md](development/m3-05b-real-model.md)。
+
+- **真实根因**：当前配置 `options` 全空，混合推理模型默认思考开启；`max_tokens` 不限制思考链，单次计划 194,483 ms、`finish_reason=length`、content 截断（12,162 字符）/reasoning 22,372 字符；等待响应超时又被误标 `CONNECT_TIMEOUT`。计划提示词缺少精确字段表/范围摘要，模型自造字段或越界（`decay=1.6`、`frequency=4800`），生成还把逻辑声层当工程 layer。
+- **修复**：`model_params`/`service`/provider 增加结构化阶段策略（思考默认关、JSON 模式仅文档 preset、阶段 maxTokens/超时、`READ_TIMEOUT`、`EMPTY_CONTENT`）；`planning` 增加字段表/示例/范围摘要/工程 layer 规则；计划阶段 Provider 错误 → `plan.failed`，解析/校验/空正文 → 最多 1 次自动修复（`plan.repair.*`）；生成保持独立有限修复。`model.completed` 增加 `finishReason`/`reasoningChars`。
+- **UI**：进度卡 `flex:0 0 auto` + 网格行 + 第二行统计，修复 25 px 压缩与竖排；阶段变化不重复滚动、窗口缩放重新定位，取消按钮真实命中；草稿失败只写单一错误入口，按原因给重试/模型设置/详情；计划错误不显示「修正并重新生成」；四语资源补齐。
+- **真实证据**（`work/m3-05b/real/20261215-105433/`）：创建任务 4 次请求（路由 1,454 ms；计划 24,140 ms 失败→修复 18,766 ms 通过；生成 11,125 ms 首轮通过），25,448 total tokens；计划 3 层/9 节点/11 连线；候选/渲染 48 kHz 单声道 1.2 s，峰值 10,015、RMS 999.1、前段 1,547.5、尾部 36.2，非静音/无削波/衰减；试听与渲染指标一致；应用图与代码（1,592 字符/21 操作）已落盘。
+- **Qwen 边界**：额度耗尽后按用户要求停止全部 Qwen 调用；Qwen 未做最终提示词/修复后版本的完整复测（仅根因复现与修复后部分创建）。
+- **DeepSeek 完整真实验收（用户 15:47 在 Studio 新增 DeepSeek profile）**：`profile-7b6e1fd7bf` / Deepseek / `preset=deepseek` / `https://api.deepseek.com/v1` / `deepseek-flash`；副本 `work/m3-05b/settings-deepseek.json`。微探针 234 ms / `stop` / 49 tokens / JSON 模式+思考关闭被接受。最终 HTTP 验收（`work/m3-05b/real/20261215-164827/`）：9 次请求（3 路由 + 6 模型）42,817 tokens，全部 `finish_reason=stop`、`reasoningChars=0`；创建 6 节点/7 连线（峰值 2698、RMS 253.06、前段 387.70、尾部 1.32），编辑仅 `metal-high-res/low-res.decay` 0.6→0.9 / 0.8→1.1（sharedImpact 声明 `affectsLayerIds=[impact, own]`，尾部 1.32→6.24），非预设 520→585 Hz 上扬包络 / 三角波+低通+增益+混响+限幅 6 节点（峰值 15,608、RMS 3,121、尾部 1.83）；保存重开图/计划一致；第二次连续编辑（`real/20261215-165100-edit/`）gain 0.45→0.4，累计 2 条 applied。真实浏览器 `real-model` 4/4（create/edit/save-reopen/nonpreset，`work/m3-05b/real-browser5/`，4 截图）；opt-in 真实测试 1/1（6 次调用 39,804 tokens，`real-model-test/20261215-164936/`）。
+- **真实验收中新增并修复的问题**：DeepSeek 首轮出现 `intent.assumptionsNote`、relations 自引用/指向共享节点、`expectedChanges` 字符串数组、`assumptions[].value` 数字、preserve 写工程层/与目标冲突、跨声层 sharedImpact 漏声明、非预设复用 `sine-1` 导致生成冲突。修复：字段表/relations/既有节点 id 规则、`PLAN_NODE_ID_CONFLICT`、共享影响提示（真实连线+已应用计划映射）、编辑计划一次有界修复、`EDIT_SHARED_IMPACT_UNDECLARED` 精确应补对象、preserve 约束；确定性测试覆盖。最终运行上述路径均首轮通过。
+- **验证**：Python 13 组 1188 运行/1185 通过/3 跳过（iterative-edit 108、sound-plan 135、agent-provider 84 等；另 opt-in 真实测试 1/1 实跑）；Node 871/871；`vue-tsc`、`npm run build`、`git diff --check` 通过；浏览器 agent 26/26、agent-draft 12/12、sound-planning 13/13（含 M3-05b 3 项）、iterative-editing 22/22（各 +1 环境项），真实 real-model 4/4；0 非预期错误，确定性预期 422/404/409 各 1；截图 13/7/13/30 + 真实 4。I-035/I-036/I-038 已修复，I-037 已缓解。
+- **未验证**：Qwen 最终完整复测（额度）；真实 429/超时/空正文/取消、真实结构编辑（增删节点/连线）与澄清、超过 2 次连续局部编辑的更多轮次；人工听评。
+
+# 2026-12-15 · M3-05a 联合技术验收通过
+
+基线 b32e454 加交付。清空后重存仍为零，后续模型请求无清除、丢弃 ID。Python 11 组 1127 运行、1126 通过、1 跳过，Node 868 通过，构建通过。浏览器编辑 1600×900 为 22/23（I-035），1920×1080 为 23/23。agent 27/27、agent-draft 13/13、sound-planning 11/11、audio 4/4，含环境检查。模拟 Provider 配合真实 SDK 与原生引擎。真实模型及人工听评未验证。证据 work/tl-05a-review/。
+
+# 2026-12-14 · M3-05a 历史隔离返修与新版 Studio 联合交付（Programmer 自测，待统一复验）
+
+基线 2c7761f（M3-05 `f8b74c9` + 新版前端 `3043fcc`/`4f7f661`）。未提交、未推送、未切换分支、未占用 5199；`work/tl-05*` 证据保持原样。报告：[m3-05a-integration.md](development/m3-05a-integration.md)。
+
+- **I-027**：按工程身份维护历史代际与清空 ID 墓碑（edits/plans/drafts/conversations/runs）；清空采集磁盘+全部窗口 id、删除文件、递增代际、丢弃全窗口内存记录、标记待处理草稿；旧窗口旧 bundle 的 `PUT`、迟到任务、重启均不复活；未保存工程清空同样失效内存；保存/另存为重键记录。新增 7+1 项真实 HTTP/磁盘/重启/多工程测试。
+- **I-028**：`select_reference_edit` 仅接受同工程同对话、`applied`、`appliedRevision ≤ 当前`、目标仍存在且至少一个现存目标的记录；after 值比对给出 `applied`/`modified`；丢弃/失败/过期/新对话/他工程/删目标均无指代；重开、另存为、撤销重做、手改均有真实 Provider 请求断言（10 项）。
+- **模型参数**：`model_params.py` 统一默认值/安全上限/优先级（服务端上限 > profile 设置（钳制并上报）> 任务默认）；移除编辑规划写死 1800/0.1；路由/计划/编辑计划/生成传 `stage=`；`model.params` 记录在计划与执行摘要；8 项测试断言实际请求体与钳制上报。
+- **I-024**：服务端编辑草稿不再推进原计划生命周期；新前端编辑记录独立（`upsertHistoryEdit`），应用/丢弃/409 不再改 `historyPlans`；原计划仅只读展示且映射按当前图重算。
+- **新前端**：显式透传路由 `mode`；编辑卡（意图/单位前后值/结构/保留/共享影响/诊断/代码）；A/B 互斥试听（真实 base/candidate、迟到响应丢弃与 blob 释放）；`edit.*` 阶段时间线；澄清卡；编辑历史（`listAgentEdits` + `edits[]`）；409/`EDIT_LOCKED`/取消/重试；四语资源；保留节点可视化/主题/缩放/导出。
+- **契约**：`model.params`（SoundPlan/SoundEditPlan Schema + 样例刷新）、`editDisplay`（草稿加性字段）、`ModelTaskParams`/`SoundEditDisplay` 类型；事件与 HTTP 文档补记。
+
+读数：
+
+| 项 | 结果 |
+| --- | --- |
+| Python | **1116 运行 / 1115 通过 / 1 跳过**（iterative-edit 100、sound-plan 131、programming 25、project-history 67、script-execution 19、agent-history 86、agent-provider 78、python-core 357、python-sdk 161、anae-api 92） |
+| Node / 类型 / 构建 | `npm test` 868 / 868；`vue-tsc --noEmit` 与 `npm run build` 通过；`git diff --check` 干净 |
+| 浏览器 `iterative-editing` | 22/22 功能 + 1 环境；30 张截图；0 非预期控制台/网络错误；1 次有意 409 记为 expected |
+| 回归 | `agent` 26/26、`agent-draft` 12/12、`sound-planning` 10/10、`audio` 3/3（各 +1 环境项） |
+
+证据：`work/m3-05a/`（`logs/`、`final-*/results-ui.json`、`final-*/fixtures/shots/`、`final2-agent/`）。未验证：真实模型与人工听评、M3-06。
+
+# 2026-12-14 · M3-05 独立验收未通过，待 M3-05a
+
+基线 0a96d33 加本次交付。Python 11 组 1099 运行，1098 通过，1 跳过。Node 862 通过，类型检查和独立构建通过。现有 Studio iterative-editing 7/7、sound-planning 11/11、agent-draft 13/13。模拟 Provider 配合真实 SDK 和原生引擎。独立 HTTP 反例发现清空后编辑回写及新对话携带丢弃记录，详见 issue.md I-027、I-028 与 work/tl-05/。未验证真实模型、人工听评和新版前端。
+
 # 2026-12-14 · M3-04a 独立复验通过，M3-04 技术验收通过（I-019 至 I-021 已关闭）
 
 基线 b48c684 加返修。模拟模型与真实 SDK、原生引擎复测。正常、静音、错接端口的完整声层数分别为 3、0、1，峰值分别为 6025、0、6025。两组异常各修复一次后报告差异。6 份实存历史与 20 份内嵌计划校验通过。两种分辨率各 11/11（含环境检查），试听、应用、撤销、重做、重开通过。agent-draft 13/13。Python 八组 507 运行 506 通过 1 跳过，Node 856 通过，类型与构建通过。证据 work/tl-04a/。真实模型与人工听评未验证。
@@ -589,3 +649,73 @@ I-018（计划卡不做画布定位）。真实模型与人评未运行（无授
 
 证据：`work/m3-04a/`（`review.log` 三变体对照、`browser1920/`、`browser1600/`、`agent-draft/`、
 `agent/`、`logs/`）。真实模型与听评仍未运行（无授权凭据）。未启动 M3-05。
+
+## 2026-12-14 · M3-05 Iterative Editing 多轮局部编辑（Programmer 自测通过，待 Tech Leader 复验）
+
+[交付报告](development/m3-05-iterative-editing.md) · [新前端交接](development/m3-05-frontend-handoff.md) ·
+[SoundEditPlan 契约](contracts/sound-edit-plan.md) · [ADR 0014](adr/0014-iterative-local-editing.md)。
+
+基线 `main 0a96d33`，分支 `feat/m3-05-iterative-editing`。未提交、未推送；`apps/anae-editor` 未改动；
+未触碰 5199 与 `work/tl-04/`。
+
+- **编辑计划与范围核对**：`editplan.py` 新增 SoundEditPlan（`anae-sound-edit-plan/1`）校验/绑定、
+  语义差异、拓扑影响分析、`check_edit_scope`（授权范围/保留/共享/锁/输出/时间线/空操作）与
+  静态预检；整图替换不是编辑类型。`edit.dependencies.checked` 发现保留声层会被共享路径改变时
+  在生成前阻断；`additive` 混音新层经宿主核实后允许并展示影响。
+- **局部编辑管线**：路由 `mode=create|edit`；编辑计划 ≤1 次 + 受限局部操作生成/修复 ≤2 次；
+  候选可试听探测（不可渲染 → 修复或拒绝）；`edit.*` 事件；草稿 `mode/editId/editPlan/editDiff/
+  editScope/editNotes`；原计划正文与 `appliedRevision` 不变，映射按当前图重算；重开后可继续编辑。
+- **删除操作**：`node.remove`/`connection.remove` 只在编辑白名单开放；宿主做锁与引用检查
+  （删节点须同时删连线、不能删仍被时间线/输出引用的节点、不能与新增同 id）；`run_build` 接受
+  调用方白名单；补齐 `validate_operations` 六处缺失 `code` 的既有诊断（此前会抛 TypeError）。
+- **历史与隐私**：`edits[]`（意图/计划/修订/语义差异/保留与共享结果/模型用量）服务端合并保存，
+  草稿关联 `mode/editId`；原计划生命周期字段在保存时还原；私有字段/未知操作仍拒绝。
+- **接口与类型**：`GET /agent/edits`、`GET /agent/edits/{id}`、预览 `side=base|candidate` +
+  `X-ANAE-Preview-*` 头、应用/丢弃响应 `edit`、`edit.*` 事件、`edit-plan.ts` 与客户端方法、
+  历史/草稿/事件 TS 类型；旧客户端完全兼容。
+- **场景 A 结果**：金属碰撞 → 延长高频衰减（仅 `m-high.decay` 0.18→0.6）→ 降该层增益
+  （`m-high.gain` 0.45→0.25，decay 保留；先丢弃一次候选）→ 新增低频机械共振层
+  （`m-mech` + `w-burst-mech`/`w-mech-mix` + `m-mix.inputs` 2→3，`sharedImpact=additive`）；
+  瞬态/低频/既有连线/输出/包络/事件不变；撤销/重做、保存/重开/继续编辑通过。场景 B（手工改
+  `metal-low.frequency=500` 保留、`planStale=true`）、C（锁/共享阻断）、D（非金属工程+时间线
+  事件不变）、E（无历史工程）、F（整图替换、越权、未知参数、不可试听、重复应用、409、取消、
+  跨工程迟到响应、自动修复再违规）均有真实 HTTP + 隔离构建 + 原生渲染断言。
+- **音频对照**（48 kHz/mono/1.0 s，`work/m3-05/audio-metrics.json`）：第 2 轮中段能量 +23%、
+  0.45–0.95 s +29%；第 3 轮峰值 −13%、RMS −7%；第 4 轮 RMS +7%、中段 +27%、尾段 +56%；
+  候选两次渲染一致、应用后工程渲染与候选一致；均非静音/削波。
+- **浏览器**（独立端口 25407、独立会话目录、1920×1080）：`iterative-editing` **7/7**（0 控制台/
+  0 网络错误，6 张截图）、`sound-planning` **11/11**、`agent-draft` **13/13**。
+
+| 套件 | 结果 |
+| --- | --- |
+| `tests/iterative-edit`（新） | 74 通过 / 0 失败 |
+| `tests/sound-plan` | 131 通过 |
+| `tests/programming` | 25 通过 |
+| `tests/project-history` | 67 通过 |
+| `tests/script-execution` | 19 通过 |
+| `tests/agent-history` | 86 运行 / 85 通过 / 1 跳过 |
+| `tests/agent-provider` | 76 通过 |
+| `tests/python-core` | 357 通过 |
+| `tests/python-sdk` | 161 通过 |
+| `tests/anae-api` | 92 通过 |
+| Python 合计 | **1088 运行，1087 通过，1 跳过** |
+| `npm test`（Node/TS） | 862 通过 / 0 失败（新增 6 项） |
+| `npm run build` | 通过 |
+| `git diff --check` | 干净 |
+
+证据：`work/m3-05/`（`browser-final/` 7/7 + 6 张截图、`reg-sound-planning2/`、`reg-agent-draft2/`、
+`audio-metrics.json`、`measure_audio.py`、`logs/` 全量日志）。未验证：真实模型与听评、新前端联调；
+未启动 M3-06。
+2026-12-18 · M3-05S 修复 Windows icacls 本地编码在 UTF-8 模式下造成的草稿启动异常。改为按字节匹配完整 SID。执行测试 22 项通过，模拟模型配合原生引擎完成建图与听评回归。
+
+2026-12-18 · M3-05S 两次实际失败计划回放。原计划把多个源接入同一输入，自动修正与计划一致性检查冲突。现对可明确转换的一次性声音计划插入独立混音器，为定时噪声安排分离的开关事件，使用现有 plan_operations 生成操作并走宿主校验和隔离构建。两份恢复工程分别为 21 节点 22 连线、23 节点 24 连线。重开后 WAV 逐字节一致，SHA-256 前缀 37e62bde119f4e、36956f6207f1b7。计划为原始模型结果，后续听评使用测试替身。规划 164、编程 25、局部编辑 109 项通过。未据此推断总体成功率或听感。
+
+2026-12-19 · M3-05S 本地混合实验。将 services/anae-api、packages/anae-core/python 和 work/m3-05s/research/_pydeps 加到 PYTHONPATH，用 .venv/Scripts/python -B scripts/sample-mix-lab.py 复现。4 个本地 PD 候选选出水流、机械和包装纸片段。逐层静音均改变输出，峰值 0.353，SDK 重开和 Studio API 渲染一致。来源在 work/m3-05s/mix/sources.json。角色和包络由实验脚本指定，尚未接入在线规划，未做听感验收。
+
+2026-12-19 · M3-05S 自动选材离线实验已替代四条固定编号。根据本地 45 条来源记录筛出 23 份录音，20 条许可条件不匹配，两条超过 10 MiB。23 份产生 17,722 个重叠窗口。沿用上一节环境，python scripts/sample_intake.py --fetch 可选下载，scripts/sample-mix-lab.py 离线联合选材并按静音差值压低过强声层。work/m3-05s/auto-mix 下有筛选报告、来源、工程及 WAV。两次渲染、保存重开、Studio HTTP 音频相同，sound-plan 170 项通过。仍依赖本地研究表和缓存，尚未接入聊天规划或听感验收。
+
+2026-12-20 · M3-05S。Studio 异步创作草稿接入本地录音。模型可逐层提出听觉目标，宿主联合选材、裁切、变速和绑定。浏览器使用模拟模型，已验证纯合成、纯采样和混合工程的试听、应用和保存。未调用付费模型，真实模型的自主决策与听感待验。见 [任务记录](development/tasks/m3-05s-sound-design.md)。
+
+2026-12-20 · M3-05S。Studio 草稿按计划时长试听，A/B 定位改动窗口，变速选材按频谱估计评分，混音器输入可独立测量。异步草稿共享调用预算。模拟模型浏览器验证 12、6、1.4 秒。未验证真实模型音质。详见[首批记录](development/tasks/m3-05s-sound-design.md)。
+
+2026-12-23 · M3-05S。异步新建采样草稿最多在本地比较三份混音。对照只换一个录音来源，用计划中的峰值、上升时间及选材误差筛选。模拟模型和真实 Studio 已验证换源、保留首选和纯合成路径。没有新增模型请求。听感和真实模型决策仍待验证。详见[任务卡](development/tasks/m3-05s-sound-design.md)。

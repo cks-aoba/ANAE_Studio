@@ -23,10 +23,13 @@ import hashlib
 import json
 from typing import Any, Dict, List, Mapping, Optional
 
-from .planning import CATALOG_BEGIN, CATALOG_END, PLAN_BEGIN, PLAN_END
+from .planning import (CATALOG_BEGIN, CATALOG_END, EDIT_PLAN_BEGIN, EDIT_PLAN_END,
+                       PLAN_BEGIN, PLAN_END)
 
 TASK_PLAN = "sound-plan"
 TASK_PROGRAM = "sound-program"
+TASK_EDIT_PLAN = "sound-edit-plan"
+TASK_EDIT_PROGRAM = "sound-edit-program"
 
 #: Candidate excitation and body modules. The *choice* is derived from a hash of
 #: the user's request, so two different requests do not collapse onto one fixed
@@ -39,6 +42,10 @@ _BODIES = ("anae.modal-resonator", "anae.bandpass", "anae.lowpass",
 
 
 def detect_task(text: str) -> str:
+    if "ANAE-TASK:sound-edit-plan" in text:
+        return TASK_EDIT_PLAN
+    if "ANAE-TASK:sound-edit-program" in text:
+        return TASK_EDIT_PROGRAM
     if "ANAE-TASK:sound-plan" in text:
         return TASK_PLAN
     if "ANAE-TASK:sound-program" in text:
@@ -279,6 +286,173 @@ def build_operations_reply(text: str) -> str:
                        "operations": operations}, ensure_ascii=False)
 
 
+def _graph_block(text: str) -> Optional[dict]:
+    """The live graph JSON the edit prompts carry."""
+
+    start = text.find("BEGIN_ANAE_EDIT_CONTEXT")
+    if start < 0:
+        return None
+    raw = _block(text, "BEGIN_ANAE_EDIT_CONTEXT", "END_ANAE_EDIT_CONTEXT")
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def build_edit_plan_reply(text: str) -> str:
+    """A deterministic *local* edit of the live graph in the prompt.
+
+    This is a mock-provider stub, not design intelligence: it picks one real,
+    non-output node and one of its real parameters from the live graph in the
+    prompt and asks for a modest change to it. When there is nothing that can be
+    edited (empty graph or no numeric parameter), it returns a **clarification**
+    request instead of guessing. Shared impact is declared as ``modifies`` with
+    no specific layer list, so the host's real scope check reports the truth.
+    """
+
+    graph = _graph_block(text)
+    catalog = {f"{entry.get('id')}@{entry.get('version')}": entry
+               for entry in _catalog(text)}
+    if not graph:
+        return json.dumps({
+            "summary": "没有可编辑的工程", "editPlan": {
+                "schemaVersion": "1.0",
+                "intent": {"summary": "无法确定修改目标", "editType": "clarify"},
+                "clarification": {"needed": True,
+                                  "question": "当前工程没有可编辑的节点，请先创建声音。",
+                                  "candidates": []},
+                "targets": {"layers": [], "nodes": [], "parameters": [],
+                            "envelopes": [], "newNodes": [], "removeNodes": [],
+                            "newConnections": [], "removeConnections": [],
+                            "output": None},
+                "preserve": {"layers": [], "nodes": [], "parameters": [],
+                             "connections": []},
+                "sharedImpact": [], "expectedChanges": [], "constraints": {
+                    "hard": [], "soft": []}, "assumptions": []}}, ensure_ascii=False)
+    output = graph.get("output") or {}
+    output_node = output.get("nodeId") if isinstance(output, dict) else None
+    nodes = [node for node in graph.get("nodes") or [] if isinstance(node, dict)]
+    shared = set()
+    chosen = None
+    for node in nodes:
+        if node.get("id") == output_node or node.get("locked") is True:
+            continue
+        module = catalog.get(f"{node.get('moduleId')}@{node.get('moduleVersion')}")
+        if module is None:
+            continue
+        for parameter in module.get("parameters") or []:
+            if not isinstance(parameter, dict):
+                continue
+            current = (node.get("parameters") or {}).get(parameter.get("id"))
+            if isinstance(current, (int, float)) and not isinstance(current, bool):
+                chosen = (node, parameter, float(current))
+                break
+        if chosen is not None:
+            break
+    if chosen is None:
+        return json.dumps({
+            "summary": "没有可调整的参数", "editPlan": {
+                "schemaVersion": "1.0",
+                "intent": {"summary": "无法确定修改目标", "editType": "clarify"},
+                "clarification": {"needed": True,
+                                  "question": "当前工程没有可调整的数值参数，请明确要修改的节点或结构。",
+                                  "candidates": []},
+                "targets": {"layers": [], "nodes": [], "parameters": [],
+                            "envelopes": [], "newNodes": [], "removeNodes": [],
+                            "newConnections": [], "removeConnections": [],
+                            "output": None},
+                "preserve": {"layers": [], "nodes": [], "parameters": [],
+                             "connections": []},
+                "sharedImpact": [], "expectedChanges": [], "constraints": {
+                    "hard": [], "soft": []}, "assumptions": []}}, ensure_ascii=False)
+    node, parameter, current = chosen
+    low = float(parameter.get("minimum", current))
+    high = float(parameter.get("maximum", current))
+    span = max(high - low, 1e-9)
+    target = round(max(low, min(high, current - 0.1 * span)), 6)
+    if target == current:
+        target = round(max(low, min(high, current + 0.1 * span)), 6)
+    plan = {
+        "schemaVersion": "1.0",
+        "intent": {"summary": f"微调 {node.get('id')}.{parameter.get('id')}",
+                   "editType": "parameter"},
+        "targets": {"layers": [], "nodes": [], "parameters": [{
+            "nodeId": node.get("id"), "parameterId": parameter.get("id"),
+            "change": "set", "expectedValue": target,
+            "reason": "确定性模拟 Provider 对现有参数的局部微调"}],
+            "envelopes": [], "newNodes": [], "removeNodes": [],
+            "newConnections": [], "removeConnections": [], "output": None},
+        "preserve": {"layers": [], "nodes": [], "parameters": [],
+                     "connections": []},
+        "sharedImpact": [{"nodeId": node.get("id"), "effect": "modifies",
+                          "affectsLayerIds": [],
+                          "reason": "模拟 Provider 不判断共享依赖；由宿主核对并报告实际影响"}],
+        "expectedChanges": [{"target": f"{node.get('id')}.{parameter.get('id')}",
+                             "before": current, "after": target}],
+        "constraints": {"hard": [], "soft": []}, "assumptions": [],
+    }
+    return json.dumps({"summary": plan["intent"]["summary"], "editPlan": plan},
+                      ensure_ascii=False)
+
+
+def build_edit_operations_reply(text: str) -> str:
+    """Implement the validated local-edit plan in the prompt."""
+
+    raw = _block(text, EDIT_PLAN_BEGIN, EDIT_PLAN_END)
+    plan = None
+    if raw is not None:
+        try:
+            plan = json.loads(raw)
+        except json.JSONDecodeError:
+            plan = None
+    if not isinstance(plan, dict):
+        return json.dumps({"summary": "提示词里没有已校验的编辑计划。",
+                           "operations": []}, ensure_ascii=False)
+    targets = plan.get("targets") or {}
+    operations: List[dict] = []
+    for item in targets.get("parameters") or []:
+        if not isinstance(item, dict) or item.get("expectedValue") is None:
+            continue
+        operations.append({"type": "parameter.set", "nodeId": item.get("nodeId"),
+                           "parameterId": item.get("parameterId"),
+                           "value": item.get("expectedValue")})
+    for item in targets.get("envelopes") or []:
+        if not isinstance(item, dict) or not item.get("expectedPoints"):
+            continue
+        operations.append({"type": "envelope.set", "nodeId": item.get("nodeId"),
+                           "parameterId": item.get("parameterId"),
+                           "points": [dict(point) for point in item["expectedPoints"]
+                                      if isinstance(point, dict)]})
+    for item in targets.get("newNodes") or []:
+        if not isinstance(item, dict):
+            continue
+        operations.append({"type": "node.add", "node": {
+            "id": item.get("nodeId"), "moduleId": item.get("moduleId"),
+            "moduleVersion": item.get("moduleVersion"),
+            "layerId": item.get("layerId") or "main", "parameters": {}}})
+    for item in targets.get("newConnections") or []:
+        if not isinstance(item, dict):
+            continue
+        operations.append({"type": "connection.add", "connection": {
+            "id": item.get("connectionId"), "from": dict(item.get("from") or {}),
+            "to": dict(item.get("to") or {})}})
+    for item in targets.get("removeConnections") or []:
+        if isinstance(item, dict):
+            operations.append({"type": "connection.remove",
+                               "connectionId": item.get("connectionId")})
+    for item in targets.get("removeNodes") or []:
+        if isinstance(item, dict):
+            operations.append({"type": "node.remove",
+                               "nodeId": item.get("nodeId")})
+    if targets.get("output"):
+        operations.append({"type": "output.set", "output": dict(targets["output"])})
+    return json.dumps({"summary": "按已校验的局部编辑计划落实",
+                       "operations": operations}, ensure_ascii=False)
+
+
 def structured_reply(text: str) -> Optional[str]:
     """The reply for a structured host task, or ``None`` for ordinary chat."""
 
@@ -287,4 +461,8 @@ def structured_reply(text: str) -> Optional[str]:
         return build_plan_reply(text)
     if task == TASK_PROGRAM:
         return build_operations_reply(text)
+    if task == TASK_EDIT_PLAN:
+        return build_edit_plan_reply(text)
+    if task == TASK_EDIT_PROGRAM:
+        return build_edit_operations_reply(text)
     return None

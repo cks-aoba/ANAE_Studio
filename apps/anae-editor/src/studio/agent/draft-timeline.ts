@@ -21,7 +21,14 @@ export type DraftStageId =
   | "repair"
   | "execution"
   | "mapping"
-  | "building";
+  | "building"
+  // M3-05 edit stages: only appear when the host really reported them.
+  | "editRead"
+  | "editLocate"
+  | "editDependencies"
+  | "editRender"
+  | "editDiff"
+  | "editConstraints";
 
 export type DraftStageStatus = "pending" | "active" | "done" | "failed" | "skipped";
 
@@ -44,11 +51,17 @@ export interface DraftStage {
 
 export const DRAFT_STAGE_ORDER: readonly DraftStageId[] = [
   "context",
+  "editRead",
+  "editLocate",
+  "editDependencies",
   "plan",
   "model",
   "validation",
   "repair",
   "execution",
+  "editRender",
+  "editDiff",
+  "editConstraints",
   "mapping",
   "building",
 ];
@@ -187,18 +200,137 @@ export function deriveDraftStages(
       case "context.prepared":
         ensure("context");
         finish("context", payload);
-        addDetail(details.get("context")!,
-                  numberOrNull(payload["modules"]) === null
-                    ? null
-                    : `${payload["modules"]} modules`);
-        addDetail(details.get("context")!,
-                  numberOrNull(payload["nodes"]) === null
-                    ? null
-                    : `${payload["nodes"]} nodes`);
+        {
+          const modules = numberOrNull(payload["modules"]);
+          const nodes = numberOrNull(payload["nodes"]);
+          if (modules !== null || nodes !== null) {
+            addDetail(details.get("context")!,
+                      `${modules ?? "?"} modules · ${nodes ?? "?"} nodes`);
+          }
+        }
         break;
       case "plan.started":
         start("plan");
         break;
+      // -- M3-05 iterative edit stages (real `edit.*` events only) --------
+      case "edit.started": {
+        ensure("editRead");
+        statuses.set("editRead", "done");
+        attempts.set("editRead", (attempts.get("editRead") ?? 0) + 1);
+        const value = numberOrNull(payload["durationMs"]);
+        if (value !== null) durations.set("editRead", value);
+        addDetail(details.get("editRead")!,
+                  numberOrNull(payload["nodeCount"]) === null
+                    ? null
+                    : `${payload["nodeCount"]} nodes`);
+        addDetail(details.get("editRead")!,
+                  payload["planStale"] === true ? "plan stale" : null);
+        addDetail(details.get("editRead")!,
+                  payload["hasPreviousEdit"] === true ? "reference edit" : null);
+        break;
+      }
+      case "edit.targets.located": {
+        ensure("editRead");
+        if (statuses.get("editRead") === "active") statuses.set("editRead", "done");
+        ensure("editLocate");
+        statuses.set("editLocate", "done");
+        const count = numberOrNull(payload["targetCount"]);
+        addDetail(details.get("editLocate")!,
+                  count === null ? null : `${count} target${count === 1 ? "" : "s"}`);
+        break;
+      }
+      case "edit.dependencies.checked": {
+        ensure("editDependencies");
+        statuses.set("editDependencies", "done");
+        const duration = numberOrNull(payload["durationMs"]);
+        if (duration !== null) durations.set("editDependencies", duration);
+        const blocked = numberOrNull(payload["blocked"]);
+        if (blocked !== null && blocked > 0) {
+          addDetail(details.get("editDependencies")!, `${blocked} blocked`);
+        }
+        break;
+      }
+      case "edit.clarification": {
+        ensure("plan");
+        statuses.set("plan", "done");
+        const question = stringOrNull(payload["question"]);
+        if (question !== null) addDetail(details.get("plan")!, question);
+        addDetail(details.get("plan")!, "clarification requested");
+        break;
+      }
+      case "edit.render.checked": {
+        ensure("editRender");
+        statuses.set("editRender", "done");
+        const duration = numberOrNull(payload["durationMs"]);
+        if (duration !== null) durations.set("editRender", duration);
+        addDetail(details.get("editRender")!,
+                  payload["renderable"] === false ? "unrenderable" : "renderable");
+        break;
+      }
+      case "edit.diff.computed": {
+        ensure("editDiff");
+        statuses.set("editDiff", "done");
+        const counts = payload["summary"];
+        if (counts !== null && typeof counts === "object") {
+          const record = counts as Readonly<Record<string, unknown>>;
+          const changed = numberOrNull(record["changedParameters"]);
+          if (changed !== null) addDetail(details.get("editDiff")!, `${changed} params`);
+          const added = numberOrNull(record["addedNodes"]);
+          if (added !== null && added > 0) addDetail(details.get("editDiff")!, `+${added} nodes`);
+          const removed = numberOrNull(record["removedNodes"]);
+          if (removed !== null && removed > 0) addDetail(details.get("editDiff")!, `-${removed} nodes`);
+        }
+        break;
+      }
+      case "edit.constraints.checked": {
+        ensure("editConstraints");
+        statuses.set("editConstraints", "done");
+        const passed = payload["passed"] === true;
+        if (!passed) statuses.set("editConstraints", "failed");
+        const violations = numberOrNull(payload["violationCount"]);
+        if (violations !== null && violations > 0) {
+          addDetail(details.get("editConstraints")!, `${violations} violation${violations === 1 ? "" : "s"}`);
+        } else {
+          addDetail(details.get("editConstraints")!, "constraints kept");
+        }
+        break;
+      }
+      case "edit.plan.failed": {
+        ensure("plan");
+        fail("plan", payload);
+        break;
+      }
+      // M3-05b: one bounded edit-plan repair, symmetrically with plan repair.
+      case "edit.plan.repair.started": {
+        ensure("plan");
+        statuses.set("plan", "active");
+        attempts.set("plan", (attempts.get("plan") ?? 0) + 1);
+        addDetail(details.get("plan")!, "edit plan repair (attempt 2)");
+        const reason = stringOrNull(payload["reason"]);
+        if (reason !== null) addDetail(details.get("plan")!, reason);
+        const technical = stringOrNull(payload["detail"]);
+        if (technical !== null) addDetail(details.get("plan")!, technical);
+        break;
+      }
+      case "edit.plan.repaired": {
+        ensure("plan");
+        statuses.set("plan", "done");
+        const repairMs = numberOrNull(payload["durationMs"]);
+        const line = repairMs === null ? "edit plan repaired (attempt 2)"
+          : `edit plan repaired (attempt 2, ${repairMs} ms)`;
+        const sink = details.get("plan")!;
+        const attemptLine = sink.indexOf("edit plan repair (attempt 2)");
+        if (attemptLine >= 0) sink[attemptLine] = line;
+        else addDetail(sink, line);
+        break;
+      }
+      case "edit.plan.created": {
+        ensure("plan");
+        statuses.set("plan", "done");
+        const editType = stringOrNull(payload["editType"]);
+        if (editType !== null) addDetail(details.get("plan")!, editType);
+        break;
+      }
       case "plan.validated": {
         finish("plan", payload);
         addDetail(details.get("plan")!, layerCountDetail(payload["layerCount"]));
@@ -215,6 +347,30 @@ export function deriveDraftStages(
       case "plan.failed":
         fail("plan", payload);
         break;
+      // M3-05b: one bounded automatic plan repair, driven by real events.
+      case "plan.repair.started": {
+        ensure("plan");
+        statuses.set("plan", "active");
+        attempts.set("plan", (attempts.get("plan") ?? 0) + 1);
+        addDetail(details.get("plan")!, "plan repair (attempt 2)");
+        const reason = stringOrNull(payload["reason"]);
+        if (reason !== null) addDetail(details.get("plan")!, reason);
+        const technical = stringOrNull(payload["detail"]);
+        if (technical !== null) addDetail(details.get("plan")!, technical);
+        break;
+      }
+      case "plan.repaired": {
+        ensure("plan");
+        statuses.set("plan", "done");
+        const repairMs = numberOrNull(payload["durationMs"]);
+        const line = repairMs === null ? "plan repaired (attempt 2)"
+          : `plan repaired (attempt 2, ${repairMs} ms)`;
+        const sink = details.get("plan")!;
+        const attemptLine = sink.indexOf("plan repair (attempt 2)");
+        if (attemptLine >= 0) sink[attemptLine] = line;
+        else addDetail(sink, line);
+        break;
+      }
       case "plan.cancelled":
         ensure("plan");
         statuses.set("plan", "skipped");

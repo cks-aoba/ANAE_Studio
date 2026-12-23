@@ -345,9 +345,13 @@ class ProviderProtocolTest(unittest.TestCase):
         self.server.scenario = "thinking_length_cutoff"
         with self.assertRaises(AgentError) as caught:
             self.server.provider().generate(self._request(max_tokens=8))
-        self.assertEqual(caught.exception.code, "INVALID_RESPONSE")
+        # M3-05b: an empty reply before content is a distinct, retryable
+        # structured failure; the message names the cause without reasoning text.
+        self.assertEqual(caught.exception.code, "EMPTY_CONTENT")
+        self.assertTrue(caught.exception.retryable)
         self.assertIn("finish_reason=length", caught.exception.message)
-        self.assertEqual(caught.exception.detail, "finish_reason=length;empty_content")
+        self.assertIn("finish_reason=length", caught.exception.detail or "")
+        self.assertIn("思考", caught.exception.message)
 
 
 class UrlScopeTest(unittest.TestCase):

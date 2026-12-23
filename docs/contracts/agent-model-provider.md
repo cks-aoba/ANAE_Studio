@@ -67,7 +67,9 @@ them, never guessed for arbitrary endpoints:
 
 | Preset | Extra request fields |
 | --- | --- |
-| `qwen`, `qwen-beijing` | model id containing `omni` → `modalities: ["text"]`; streaming → `stream_options: {include_usage: true}`; thinking option → `enable_thinking: true/false` |
+| `qwen`, `qwen-beijing` | model id containing `omni` → `modalities: ["text"]`; streaming → `stream_options: {include_usage: true}`; thinking option → `enable_thinking: true/false`; JSON mode → `response_format: {"type":"json_object"}` (M3-05b, only when the host requests it) |
+| `openai` | JSON mode → `response_format: {"type":"json_object"}` when requested |
+| `deepseek` | JSON mode → `response_format: {"type":"json_object"}` when requested |
 | `deepseek` | thinking option → `thinking: {type: "enabled"|"disabled"}` |
 | `openrouter` | thinking option → `reasoning: {enabled: true/false}` |
 | others | none |
@@ -75,6 +77,43 @@ them, never guessed for arbitrary endpoints:
 Reasoning text returned by a service (`reasoning_content`, `reasoning` or
 `reasoning_details`) is parsed into a separate channel and never concatenated
 into the assistant answer.
+
+### 2.1 Structured stages, thinking and JSON mode (M3-05b)
+
+Real-provider runs showed that hybrid models (e.g. Qwen 3.8 Omni Flash on
+`qwen-beijing`) think by default: the default call spent ~194 s and hit the
+output limit before a complete plan was visible. The host therefore resolves a
+per-stage policy (`model_params.py`) and reports the facts in
+`model.params` on every plan/draft:
+
+| Stage | Default `maxTokens` | Thinking | JSON mode | Timeout |
+| --- | --- | --- | --- | --- |
+| `router` | 600 | off | yes | 30 s |
+| `plan` | 4096 | off | yes | 180 s |
+| `plan-repair` | 6000 | off | yes | 180 s |
+| `edit-plan` | 3000 | off | yes | 120 s |
+| `generate` | 6000 | off | yes | 240 s |
+
+- A user profile setting wins: explicit `options.thinking: true` turns thinking
+  on for structured stages (with larger budgets, e.g. plan 8192/300 s) and is
+  reported as `thinkingSource: "profile"`; `false` is honoured too.
+- `maxTokensSource`/`timeoutSource` can be `profile`, `default` or
+  `default-thinking`; clamping is still reported in `clamped`.
+- `response_format` is sent only for presets that document it (`openai`,
+  `qwen`, `qwen-beijing`, `deepseek`); `jsonMode` in `model.params` records
+  whether the host asked. A custom endpoint never receives a guessed field.
+- Empty assistant content is a distinct, retryable failure: `EMPTY_CONTENT`
+  (HTTP 502). `detail` carries only sanitized facts such as
+  `finish_reason=length;empty_content;reasoning_chars=…`; reasoning text is
+  never copied into `message`/`detail` or the Studio.
+- A timeout while waiting for the response maps to `READ_TIMEOUT` with the
+  configured seconds, not `CONNECT_TIMEOUT`.
+- Real verification (2026-12-15, `preset=deepseek`, `baseUrl=https://api.deepseek.com/v1`,
+  model `deepseek-flash`): the host's structured calls sent
+  `thinking: {"type":"disabled"}` and `response_format: {"type":"json_object"}`; all
+  accepted, `finish_reason=stop`, `reasoningChars=0`. Qwen `qwen3.8-omni-flash`
+  accepted `enable_thinking=false` + JSON mode as well; its default thinking mode
+  was the reproduced failure cause.
 
 ## 3. Settings
 
@@ -274,21 +313,34 @@ key. HTTP mapping:
 | `CREDENTIAL_STORAGE_UNAVAILABLE` | 409 | Secure persistence unavailable |
 | `PROVIDER_UNREACHABLE` | 502 | Connection failed (service down, DNS, TLS) |
 | `CONNECT_TIMEOUT` | 504 | Connect timed out |
-| `READ_TIMEOUT` | 504 | Stream/read timed out; generation aborted |
+| `READ_TIMEOUT` | 504 | Timed out waiting for the model response/stream; generation aborted |
 | `RATE_LIMITED` | 429 | Upstream 429 |
 | `PROVIDER_ERROR` | 502 | Upstream 5xx or in-band stream error |
 | `CONTEXT_LENGTH_EXCEEDED` | 422 | Context over the model limit |
 | `UNSUPPORTED_CAPABILITY` | 422 | Tools/list/parameter the target cannot do |
-| `INVALID_RESPONSE` | 502 | Malformed upstream JSON/SSE |
+| `INVALID_RESPONSE` | 502 | Malformed upstream JSON/SSE, or missing assistant content without a length/thinking explanation |
+| `EMPTY_CONTENT` | 502 | Provider completed with no usable assistant text (reasoning-only or output limit reached before content); retryable, sanitized `detail` |
 | `STREAM_INTERRUPTED` | 502 | Stream ended without completion; not auto-retried |
 | `CANCELLED` | 408 | Cancelled |
 | `INTERNAL` | 500 | Unclassified host failure |
 
 ## 8. Limits (M3-01)
 
-- No tool calling, no structured output request, no multimodal content upload.
-- No automatic retries; no background polling; no silent mock fallback.
+- No tool calling and no multimodal content upload. JSON object mode is
+  requested only for documented presets and only on the host's structured
+  stages (M3-05b); it is not an arbitrary user-supplied `response_format`.
+- No automatic retries at the transport layer; no background polling; no silent
+  mock fallback. The draft pipeline's single bounded plan/generation repair is
+  a host-level, event-visible decision (see `agent-execution-events.md`).
 - Streaming is one HTTP response per run; no WebSocket/message broker.
 - Conversations, runs and statistics are in-memory (single-process service).
 - Provider-reported reasoning text (`reasoning_content`) is kept separate
   from the answer and displayed in a collapsed disclosure when available.
+
+### 自动听音反馈
+
+普通 Studio 草稿任务按模型音频能力自动启用，无独立请求开关。当前识别官方预设地址上的 Qwen 3.8 Omni Flash 与 GPT Audio、GPT-4o Audio Preview 系列。仅视觉能力不启用。ANAE_QWEN_AUDIO_REVIEW=0 可在服务端禁用。纯合成工程最多发送开头 10 秒单声道 48 kHz PCM16，含素材、采样绑定、采样播放器或子图定义时跳过。录音不写入聊天和历史。模型调用另行计费。
+
+新建任务最多追加一次听评修订和一次原版与候选对照。只允许修改新增节点的参数和包络，重新执行校验和隔离构建。对照取同一时间范围，每侧最多 4.75 秒，中间静音半秒。优先覆盖发生波形变化的片段，无法覆盖时选择差异能量最高的连续窗口。自动采用新版要求改动覆盖完整、计划试听时长不超过 10 秒、无已检出的阶段消失、通过复测且模型明确推荐新版。编辑任务在规划时听原版，生成后复听两个版本并提供建议，沿用用户确认事务。非音频模型暂未接入 CLAP。
+
+异步草稿任务共用 ANAE_DRAFT_MODEL_CALL_LIMIT 次请求（默认及上限 6，负数或非法值按 0）。规划、修复、建图、听评和复听在进入传输前扣次，失败不退回。路由是独立请求，普通聊天及旧同步入口不受此项限制。这一上限不能代替账户费用限制。

@@ -69,6 +69,8 @@ MAX_DRAFTS = 50
 # capped separately from drafts because each one carries a full plan body.
 MAX_PLANS = 24
 MAX_PLAN_RECORD_BYTES = 64 * 1024
+MAX_EDITS = 50
+MAX_EDIT_RECORD_BYTES = 64 * 1024
 MAX_ATTACHMENTS = 4
 MAX_CODE_BYTES = 128 * 1024
 MAX_TITLE_CHARS = 120
@@ -98,7 +100,11 @@ _DRAFT_KEYS = {
     "summary", "operationCount", "code", "diagnostics", "instruction",
     "operations", "draftGraphRevision", "model", "provider", "usage", "latencyMs",
     "execution", "planId", "plan", "mapping",
+    # M3-05: iterative-edit drafts. The edit plan/diff/scope live in ``edits[]``;
+    # the draft keeps the link (editId) and the mode.
+    "mode", "editId", "editPlan", "editDiff", "editScope",
 }
+_DRAFT_MODES = ("create", "edit")
 
 # M3-03: the execution summary is host-generated and public. It is bounded and
 # whitelisted at the top level; nested attempts/resources stay small (the whole
@@ -123,7 +129,7 @@ _CONVERSATION_KEYS = {"id", "title", "createdAt", "updatedAt", "messages"}
 _PROJECT_KEYS = {"key", "path", "fileName", "graphId", "createdAt", "fileSha256"}
 _BUNDLE_KEYS = {
     "format", "version", "project", "savedAt", "revision", "writeId",
-    "conversations", "runs", "drafts", "plans", "checkpoints",
+    "conversations", "runs", "drafts", "plans", "edits", "checkpoints",
 }
 
 #: One saved plan: the host-canonical plan object plus the mapping that ties it
@@ -134,6 +140,121 @@ _PLAN_RECORD_KEYS = {
 }
 _PLAN_STATUS = ("validated", "applied", "discarded", "expired",
                 "unsupported-version")
+
+#: One saved iterative-edit record (M3-05): this turn's intent, the validated
+#: edit plan, its base/applied revisions, and the host's real scope verdict.
+#: It references the draft (operations/code/execution) instead of copying it.
+_EDIT_KEYS = {
+    "editId", "conversationId", "draftId", "status", "createdAt", "updatedAt",
+    "baseGraphRevision", "appliedRevision", "appliedAt", "instruction",
+    "summary", "editType", "planId", "editPlan", "scopeCheck", "model",
+    "provider", "usage", "latencyMs",
+}
+_EDIT_STATUS = ("validated", "applied", "discarded", "expired", "rejected",
+                "cancelled")
+
+
+def _edit_record(value: Any) -> Dict[str, Any]:
+    """Validate one saved iterative-edit record.
+
+    The edit plan and the scope verdict are stored as the host wrote them; a
+    reader never re-runs a model. Unknown plan versions are kept read-only (the
+    same rule as plans) and private keys are refused.
+    """
+
+    if not isinstance(value, Mapping):
+        raise HistoryError("HISTORY_INVALID", "edit record must be an object.")
+    _ensure_keys(value, _EDIT_KEYS, "edit")
+    edit_id = value.get("editId")
+    if not isinstance(edit_id, str) or _SAFE_ID.match(edit_id) is None:
+        raise HistoryError("HISTORY_INVALID", "edit.editId must be an identifier.")
+    status = value.get("status", "validated")
+    if status not in _EDIT_STATUS:
+        raise HistoryError("HISTORY_INVALID", "edit.status is not supported.")
+    edit_plan = value.get("editPlan")
+    if not isinstance(edit_plan, Mapping):
+        raise HistoryError("HISTORY_INVALID", "edit.editPlan must be an object.")
+    _reject_sensitive_keys(edit_plan, "edit.editPlan")
+    version = edit_plan.get("schemaVersion")
+    if not isinstance(version, str) or version == "":
+        raise HistoryError("HISTORY_INVALID",
+                           "edit.editPlan.schemaVersion must be a non-empty string.")
+    for field in ("targets", "preserve"):
+        if field in edit_plan and not isinstance(edit_plan.get(field), Mapping):
+            raise HistoryError("HISTORY_INVALID", f"edit.editPlan.{field} must be an object.")
+    scope = value.get("scopeCheck")
+    if scope is not None:
+        if not isinstance(scope, Mapping):
+            raise HistoryError("HISTORY_INVALID", "edit.scopeCheck must be an object.")
+        _reject_sensitive_keys(scope, "edit.scopeCheck")
+        for field in ("violations", "preserve", "sharedImpact"):
+            if field in scope and not isinstance(scope.get(field), Sequence):
+                raise HistoryError("HISTORY_INVALID",
+                                   f"edit.scopeCheck.{field} must be an array.")
+    base_revision = value.get("baseGraphRevision")
+    if base_revision is not None and (
+            not isinstance(base_revision, int) or isinstance(base_revision, bool)
+            or base_revision < 0):
+        raise HistoryError("HISTORY_INVALID",
+                           "edit.baseGraphRevision must be a non-negative integer.")
+    applied = value.get("appliedRevision")
+    if applied is not None and (
+            not isinstance(applied, int) or isinstance(applied, bool) or applied < 0):
+        raise HistoryError("HISTORY_INVALID",
+                           "edit.appliedRevision must be a non-negative integer.")
+    draft_id = value.get("draftId")
+    if draft_id is not None and (not isinstance(draft_id, str)
+                                 or _SAFE_ID.match(draft_id) is None):
+        raise HistoryError("HISTORY_INVALID", "edit.draftId must be an identifier.")
+    model = value.get("model")
+    if model is not None and not isinstance(model, Mapping):
+        raise HistoryError("HISTORY_INVALID", "edit.model must be an object.")
+    if isinstance(model, Mapping):
+        _reject_sensitive_keys(model, "edit.model")
+    usage = value.get("usage")
+    if usage is not None and not isinstance(usage, Mapping):
+        raise HistoryError("HISTORY_INVALID", "edit.usage must be an object.")
+    latency = value.get("latencyMs")
+    if latency is not None and (
+            not isinstance(latency, (int, float)) or isinstance(latency, bool)
+            or latency < 0):
+        raise HistoryError("HISTORY_INVALID",
+                           "edit.latencyMs must be a non-negative number.")
+    record = {
+        "editId": edit_id,
+        "conversationId": None if value.get("conversationId") is None
+        else _safe_id(value.get("conversationId"), "edit.conversationId"),
+        "draftId": draft_id,
+        "status": status,
+        "createdAt": _optional_iso(value.get("createdAt"), "edit.createdAt") or _now_iso(),
+        "updatedAt": _optional_iso(value.get("updatedAt"), "edit.updatedAt") or _now_iso(),
+        "baseGraphRevision": base_revision,
+        "appliedRevision": applied,
+        "appliedAt": _optional_iso(value.get("appliedAt"), "edit.appliedAt"),
+        "instruction": _text(value.get("instruction"), "edit.instruction", 4000)
+        if value.get("instruction") is not None else None,
+        "summary": _text(value.get("summary"), "edit.summary", 400)
+        if value.get("summary") is not None else None,
+        "editType": _text(value.get("editType"), "edit.editType", 32)
+        if value.get("editType") is not None else None,
+        "planId": None if value.get("planId") is None
+        else _safe_id(value.get("planId"), "edit.planId"),
+        "editPlan": dict(edit_plan),
+        "scopeCheck": None if scope is None else dict(scope),
+        "model": None if model is None else dict(model),
+        "provider": None if value.get("provider") is None
+        else _text(value.get("provider"), "edit.provider", 200),
+        "usage": None if usage is None else dict(usage),
+        "latencyMs": None if latency is None else float(latency),
+    }
+    encoded = json.dumps(record, ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")
+    if len(encoded) > MAX_EDIT_RECORD_BYTES:
+        raise HistoryError(
+            "HISTORY_TOO_LARGE",
+            f"one edit record is larger than {MAX_EDIT_RECORD_BYTES} bytes.",
+            status=413)
+    return record
 
 _LOCK = threading.RLock()
 _UNSET = object()
@@ -512,6 +633,10 @@ def _run(value: Any) -> Dict[str, Any]:
 # draft may carry time behaviour and scheduled triggers. Older files never do.
 _OPERATION_TYPES = ("node.add", "connection.add", "parameter.set",
                     "envelope.set", "timeline.add", "output.set")
+# M3-05: iterative edits may remove structures the user explicitly asked to
+# remove. These two operation types only ever appear in edit drafts.
+_EDIT_OPERATION_TYPES = ("node.remove", "connection.remove")
+_ALL_OPERATION_TYPES = _OPERATION_TYPES + _EDIT_OPERATION_TYPES
 
 
 def _operations(value: Any, draft_id: str) -> List[Dict[str, Any]]:
@@ -523,7 +648,7 @@ def _operations(value: Any, draft_id: str) -> List[Dict[str, Any]]:
         if not isinstance(item, Mapping):
             raise HistoryError("HISTORY_INVALID", f"draft operation {index + 1} is not an object.")
         kind = item.get("type")
-        if kind not in _OPERATION_TYPES:
+        if kind not in _ALL_OPERATION_TYPES:
             raise HistoryError("HISTORY_INVALID",
                                f"draft operation {index + 1} type is not allowed.")
         result.append(dict(item))
@@ -639,6 +764,13 @@ def _draft(value: Any) -> Dict[str, Any]:
     if plan_id is not None and (not isinstance(plan_id, str)
                                 or _SAFE_ID.match(plan_id) is None):
         raise HistoryError("HISTORY_INVALID", "draft.planId must be an identifier.")
+    mode = value.get("mode", "create")
+    if mode not in _DRAFT_MODES:
+        raise HistoryError("HISTORY_INVALID", "draft.mode is not supported.")
+    edit_id = value.get("editId")
+    if edit_id is not None and (not isinstance(edit_id, str)
+                                or _SAFE_ID.match(edit_id) is None):
+        raise HistoryError("HISTORY_INVALID", "draft.editId must be an identifier.")
     return {
         "draftId": _safe_id(value.get("draftId"), "draft.draftId"),
         "conversationId": _safe_id(value.get("conversationId"), "draft.conversationId"),
@@ -658,6 +790,8 @@ def _draft(value: Any) -> Dict[str, Any]:
         "latencyMs": latency,
         "execution": _execution(value.get("execution")),
         "planId": plan_id,
+        "mode": mode,
+        "editId": edit_id,
     }
 
 
@@ -785,12 +919,14 @@ def validate_bundle(bundle: Any, *, project_path: str,
     runs = bundle.get("runs", [])
     drafts = bundle.get("drafts", [])
     plans = bundle.get("plans", [])
+    edits = bundle.get("edits", [])
     checkpoints = bundle.get("checkpoints", [])
     for name, items, limit in (
         ("conversations", conversations, MAX_CONVERSATIONS),
         ("runs", runs, MAX_RUNS),
         ("drafts", drafts, MAX_DRAFTS),
         ("plans", plans, MAX_PLANS),
+        ("edits", edits, MAX_EDITS),
         ("checkpoints", checkpoints, 100),
     ):
         if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
@@ -834,6 +970,7 @@ def validate_bundle(bundle: Any, *, project_path: str,
         "runs": [_run(item) for item in runs],
         "drafts": [_draft(item) for item in drafts],
         "plans": [_plan_record(item) for item in plans],
+        "edits": [_edit_record(item) for item in edits],
         "checkpoints": [dict(item) for item in checkpoints],
     }
     encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -863,6 +1000,7 @@ def empty_bundle(project_path: str, graph_id: Optional[str] = None) -> Dict[str,
         "runs": [],
         "drafts": [],
         "plans": [],
+        "edits": [],
         "checkpoints": [],
     }
 
@@ -1038,6 +1176,7 @@ def write_history(project_path: str, graph_id: str, bundle: Mapping[str, Any],
             "conversations": len(validated["conversations"]),
             "drafts": len(validated["drafts"]),
             "plans": len(validated["plans"]),
+            "edits": len(validated["edits"]),
             "runs": len(validated["runs"])}
 
 

@@ -412,6 +412,22 @@ class ValidatePlanTest(unittest.TestCase):
         self.assertFalse(any(item["repairable"]
                              for item in caught.exception.diagnostics))
 
+    def test_m3_05b_plan_reusing_an_existing_node_id_is_a_repairable_conflict(self) -> None:
+        body = metal_plan()
+        node_id = body["layers"][0]["nodes"][0]["nodeId"]
+        graph = {"nodes": [{"id": node_id, "moduleId": "anae.sine",
+                            "moduleVersion": "0.1.0", "layerId": "main"}],
+                 "layers": [{"id": "main", "locked": False}],
+                 "connections": [], "output": None}
+        with self.assertRaises(soundplan.SoundPlanError) as caught:
+            soundplan.validate_plan(body, catalog=CATALOG, graph=graph)
+        codes = codes_of(caught.exception)
+        self.assertIn("PLAN_NODE_ID_CONFLICT", codes)
+        conflict = next(item for item in caught.exception.diagnostics
+                        if item["code"] == "PLAN_NODE_ID_CONFLICT")
+        self.assertTrue(conflict["repairable"])
+        self.assertIn(node_id, conflict["message"])
+
 
 class ProjectionTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -721,6 +737,125 @@ class PromptTest(unittest.TestCase):
             planning.build_plan_prompt("   ", [], {})
         with self.assertRaises(planning.PlanningError):
             planning.build_plan_prompt("x" * 4_001, [], {})
+
+    def test_m3_05b_plan_prompt_has_exact_field_guide_and_catalog_ranges(self) -> None:
+        catalog = [{"id": "anae.modal-resonator", "version": "0.1.0",
+                    "description": "Modal resonator", "inputs": [], "outputs": [],
+                    "parameters": [
+                        {"id": "frequency", "unit": "Hz", "minimum": 40,
+                         "maximum": 2000, "default": 440, "automatable": True},
+                        {"id": "decay", "unit": "s", "minimum": 0.05,
+                         "maximum": 1.2, "default": 0.4, "automatable": True}]}]
+        messages = planning.build_plan_prompt(
+            "做一声金属碰撞", catalog,
+            {"graphId": "g", "revision": 1, "layers": [{"id": "main"}],
+             "nodes": [], "connections": [], "output": None})
+        text = messages[1]["content"]
+        self.assertIn("SoundPlan 最小字段表", text)
+        self.assertIn("禁止出现：id、type、params", text)
+        self.assertIn("合法形状示例", text)
+        self.assertIn("nodeId", text)
+        self.assertIn("sharedNodes", text)
+        self.assertIn("目录参数范围摘要", text)
+        self.assertIn("frequency 40–2000 Hz", text)
+        self.assertIn("decay 0.05–1.2 s", text)
+        self.assertIn("没有音高的噪声/瞬态层可以**整个省略** pitch", text)
+        self.assertIn("不能引用自己", text)
+        self.assertIn("layerId 必须是本计划 layers 中声明的**其他**逻辑声层", text)
+        # The generation prompt separately names the real graph layer ids.
+        plan = soundplan.validate_plan(metal_plan(), catalog=CATALOG)
+        plan = soundplan.apply_support_to_layers(plan)
+        generation = planning.build_generation_prompt(
+            "做一声金属碰撞", [], {"graphId": "g", "revision": 1,
+                                   "layers": [{"id": "main"}],
+                                   "nodes": [{"id": "sine-1"}, {"id": "keep-me"}],
+                                   "connections": [], "output": None}, plan)
+        gen_text = generation[1]["content"]
+        self.assertIn("当前工程的真实 layer id", gen_text)
+        self.assertIn('["main"]', gen_text)
+        self.assertIn("node.add.layerId", gen_text)
+        self.assertIn("当前工程已有节点 id", gen_text)
+        self.assertIn('["sine-1", "keep-me"]', gen_text)
+        self.assertIn("禁止**再对这些 id 写 node.add", gen_text)
+
+    def test_m3_05b_edit_prompt_has_host_shared_path_hint(self) -> None:
+        graph = {
+            "nodes": [{"id": n, "moduleId": "x", "moduleVersion": "0.1.0",
+                       "layerId": "main", "parameters": {}} for n in
+                      ("impact-burst", "metal-high", "metal-low", "metal-mix", "metal-out")],
+            "layers": [{"id": "main", "locked": False}],
+            "connections": [
+                {"id": "w1", "from": {"nodeId": "impact-burst", "portId": "audioOut"},
+                 "to": {"nodeId": "metal-high", "portId": "audioIn"}},
+                {"id": "w2", "from": {"nodeId": "impact-burst", "portId": "audioOut"},
+                 "to": {"nodeId": "metal-low", "portId": "audioIn"}},
+                {"id": "w3", "from": {"nodeId": "metal-high", "portId": "audioOut"},
+                 "to": {"nodeId": "metal-mix", "portId": "in1"}},
+                {"id": "w4", "from": {"nodeId": "metal-low", "portId": "audioOut"},
+                 "to": {"nodeId": "metal-mix", "portId": "in2"}},
+                {"id": "w5", "from": {"nodeId": "metal-mix", "portId": "audioOut"},
+                 "to": {"nodeId": "metal-out", "portId": "audioIn"}},
+            ],
+            "output": {"nodeId": "metal-out", "portId": "audioOut"},
+        }
+        applied = {"mapping": {"layers": [
+            {"layerId": "impact-transient", "nodeIds": ["impact-burst"]},
+            {"layerId": "metal-high", "nodeIds": ["metal-high"]},
+            {"layerId": "metal-low", "nodeIds": ["metal-low"]},
+        ]}}
+        requirements = planning.shared_impact_requirements(graph, applied)
+        self.assertEqual(requirements.get("metal-high"),
+                         ["impact-transient", "metal-high"])
+        self.assertEqual(requirements.get("metal-low"),
+                         ["impact-transient", "metal-low"])
+        self.assertEqual(requirements.get("metal-mix"),
+                         ["impact-transient", "metal-high", "metal-low"])
+        messages = planning.build_edit_plan_prompt(
+            "保留撞击瞬态，把后面的金属共鸣延长一些。", CATALOG, graph,
+            applied_plan=applied)
+        text = messages[1]["content"]
+        self.assertIn("共享影响提示", text)
+        self.assertIn("metal-high: 位于声层 impact-transient, metal-high 的输出路径上",
+                      text)
+        self.assertIn("affectsLayerIds", text)
+        self.assertIn("preserve.layers 只能写**逻辑声层**", text)
+
+    def test_m3_05b_parse_errors_are_distinct_and_repair_prompt_has_feedback(self) -> None:
+        with self.assertRaises(planning.PlanningError) as empty:
+            planning.parse_plan_reply("   ")
+        self.assertEqual(empty.exception.code, "PLAN_EMPTY_CONTENT")
+        self.assertIn("content_chars=3", empty.exception.detail)
+        with self.assertRaises(planning.PlanningError) as prose:
+            planning.parse_plan_reply("没有 JSON，只有解释。")
+        self.assertEqual(prose.exception.code, "PLAN_JSON_MISSING")
+        with self.assertRaises(planning.PlanningError) as broken:
+            planning.parse_plan_reply('{"summary": "x", "plan": {broken')
+        self.assertEqual(broken.exception.code, "PLAN_JSON_MISSING")
+        with self.assertRaises(planning.PlanningError) as bad_json:
+            planning.parse_plan_reply('{"summary": "x", "plan": {"a": 1,}}')
+        self.assertEqual(bad_json.exception.code, "PLAN_JSON_INVALID")
+        with self.assertRaises(planning.PlanningError) as not_object:
+            planning.parse_plan_reply("[1, 2, 3]")
+        self.assertEqual(not_object.exception.code, "PLAN_NOT_OBJECT")
+        # Markdown fences still parse; they are a formatting nuisance, not a plan.
+        fenced = planning.parse_plan_reply(
+            "```json\n" + json.dumps({"summary": "x", "plan": metal_plan()},
+                                     ensure_ascii=False) + "\n```")
+        self.assertEqual(fenced["plan"]["schemaVersion"], "1.0")
+        messages = planning.build_plan_prompt(
+            "做一声金属碰撞", CATALOG,
+            {"graphId": "g", "revision": 1, "layers": [{"id": "main"}],
+             "nodes": [], "connections": [], "output": None})
+        repair = planning.build_plan_repair_prompt(
+            messages, '{"summary": "x", "plan": {"intent": {}}}',
+            reason="声音设计计划没有通过宿主校验。",
+            diagnostics=[{"path": "$.layers", "message": "$.layers 必填。",
+                          "suggestion": "按 SoundPlan 契约补齐该字段。"}])
+        self.assertEqual([message["role"] for message in repair],
+                         ["system", "user", "assistant", "user"])
+        self.assertIn("你上一次的输出无法被宿主接受", repair[-1]["content"])
+        self.assertIn("$.layers 必填", repair[-1]["content"])
+        self.assertIn("SoundPlan 最小字段表", repair[1]["content"])
 
     def test_generation_prompt_carries_the_validated_plan(self) -> None:
         plan = soundplan.validate_plan(metal_plan(), catalog=CATALOG)

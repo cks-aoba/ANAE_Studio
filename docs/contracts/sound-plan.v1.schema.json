@@ -364,6 +364,100 @@
           ],
           "minimum": 0
         },
+        "params": {
+          "description": "M3-05a 加性字段：本次调用实际使用的生成参数（用户设置优先于任务默认值，并受服务端阶段安全上限约束）。旧计划没有该字段。",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "stage": {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                "maxTokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 32768
+                },
+                "temperature": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 2
+                },
+                "topP": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "maxTokensSource": {
+                  "type": "string",
+                  "enum": [
+                    "profile",
+                    "default",
+                    "default-thinking"
+                  ]
+                },
+                "temperatureSource": {
+                  "type": "string",
+                  "enum": [
+                    "profile",
+                    "default"
+                  ]
+                },
+                "topPSource": {
+                  "type": "string",
+                  "enum": [
+                    "profile",
+                    "default"
+                  ]
+                },
+                "thinking": {
+                  "type": "boolean",
+                  "description": "M3-05b: the thinking switch actually requested for this call."
+                },
+                "thinkingSource": {
+                  "type": "string",
+                  "enum": [
+                    "profile",
+                    "default"
+                  ]
+                },
+                "timeoutMs": {
+                  "type": "integer",
+                  "minimum": 1000,
+                  "maximum": 600000
+                },
+                "timeoutSource": {
+                  "type": "string",
+                  "enum": [
+                    "profile",
+                    "default",
+                    "default-thinking"
+                  ]
+                },
+                "jsonMode": {
+                  "type": "boolean",
+                  "description": "M3-05b: the host asked the provider for a JSON object (only when the preset documents response_format)."
+                },
+                "clamped": {
+                  "type": "array",
+                  "maxItems": 4,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 32
+                  }
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "usage": {
           "description": "真实调用计数；null 表示未报告。规范形状是 camelCase 计数，旧计划用下划线键。",
           "oneOf": [

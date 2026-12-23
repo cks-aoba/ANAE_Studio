@@ -103,6 +103,7 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
 
 - `apps/anae-editor/src/studio/store/projectStore.ts`：`bootstrap()` 每次启动创建 starter 工程；`openProjectPath()` 走 `POST /projects/open`；`saveProject()`/`saveProjectAs()` 最终都调用 `persistProjectFile()` → `POST /projects/{sid}/save`，成功后才更新 `projectPath`；规范化函数 `normalizeProjectPath()` 只在客户端补 `.soundgraph` 后缀，不做 canonical 化（canonical 由服务端做）。
 - `apps/anae-editor/src/studio/agent/useAgentChat.ts`：会话只把 conversation id 放进 localStorage（`anae.agentConversationId`），消息内容存服务端内存；刷新/重启会丢（M3-01 过渡行为）。
+- M3-05a：`GET /agent/edits` 与历史合并按工程身份的历史代际/清空墓碑过滤；`DELETE project-history` 递增代际并丢弃内存记录（返回 `historyGeneration`/`clearedEditIds`）；`edits[]` 的展示历史与模型指代解析分离（`select_reference_edit`）。证据：tests/iterative-edit/test_edit_isolation.py。
 - `services/anae-api/app.py`：`POST /projects`、`POST /projects/open`（canonical path 幂等复用 + `reused`）、`POST /projects/{sid}/save`（canonical path 所有权，跨会话 423 `LOCKED_SCOPE`）、`ANAE_SESSIONS_DIR` 路径根与逃逸拒绝。
 - `packages/anae-core/python/anae_core/project_v4.py` 与 `anae_sdk/project_io.py`：v4 严格读写，未知字段拒绝；SDK 原子写（临时文件 + `os.replace`）。历史**不得**改动这两个模块的格式与行为。
 
@@ -418,6 +419,30 @@ project-key = "ph-" + digest[:16]                          # 19 个字符
 - `status` ∈ `validated`/`applied`/`discarded`/`expired`/`unsupported-version`。
   最后一项表示计划格式版本未知：记录原样保留、只读回看、不允许应用，也不阻断工程打开。
 - 隐私规则同样适用：计划里不得出现隐藏推理、凭据或原始网络日志；写入方在持久化前拒绝这些字段。
+
+### 4.12 M3-05 编辑记录 `edits[]`
+
+局部编辑按运行保存一条记录；它不复制草稿操作/代码/执行证据，通过 `draftId` 关联 `drafts[]`。
+服务端在保存历史时合并（客户端未发送 `edits` 也会保存）：
+
+```text
+{ editId, conversationId, draftId, status, createdAt, updatedAt,
+  baseGraphRevision, appliedRevision, appliedAt, instruction, summary, editType,
+  planId, editPlan, scopeCheck, model, provider, usage, latencyMs }
+```
+
+- `editPlan` 遵循 [SoundEditPlan](sound-edit-plan.md) 契约（`urn:anae:contract:sound-edit-plan:v1`），
+  只读保留；未知版本的记录不阻止工程打开；
+- `scopeCheck` 是宿主对真实候选工程的核对结果：`passed`、`violations`、`preserve`、
+  `sharedImpact`、`summary`、`diff`（语义差异）、受影响节点/声层；
+- `status` ∈ `validated`/`applied`/`discarded`/`expired`/`rejected`/`cancelled`；
+- `drafts[]` 增加可选 `mode`（`create`/`edit`）与 `editId`；`graphOperation` 允许
+  `node.remove`/`connection.remove`（仅编辑草稿）；
+- 原计划记录（`plans[]`）的正文与 `appliedRevision` 不因编辑而变；其 `mapping` 可更新为
+  "重新核对到当前图"的结果。服务端在保存时还原原计划自身的 `status`/`draftId`/`appliedRevision`，
+  避免旧前端按编辑草稿生命周期改写它们；
+- 隐私规则同 §4.10：不保存隐藏推理、凭据、原始请求/响应；写入带 `reasoning`/`apiKey` 等键的
+  编辑记录返回 422 `HISTORY_INVALID`。`edits[]` 最多 50 条、单条 ≤64 KiB。
 
 ## 5. 读取/写入规则
 
@@ -812,4 +837,5 @@ def copy_history(source_path: str, target_path: str, graph_id: str) -> dict: ...
 | --- | --- | --- | --- |
 | 2026-12-13 | 草案 v1（M3-02a） | 初版：身份/布局/格式/读写/一致性/样例/接口提案；未接入生产。 | Programmer (M3-02a) |
 | 2026-12-14 | v1（M3-02c/03/04 加性） | 记录 §4.11 的加性成员：`project.fileSha256`、`message.draft` 与草稿状态词、完整 `draft` 记录、`draft.execution`、`draft.planId`、根 `plans[]`。 | Programmer (M3-04) |
+| 2026-12-14 | v1（M3-05 加性） | 新增根 `edits[]` 编辑记录、草稿 `mode`/`editId` 与 `node.remove`/`connection.remove` 操作类型；计划的 `mapping` 可随编辑更新，原计划`appliedRevision` 不变。 | Programmer (M3-05) |
 | 2026-12-14 | v1（M3-04a / I-020） | 公开 Schema 与真实序列化对齐：补 `plans`、`fileSha256`、`message.draft`、完整草稿与 `graphOperation`；计划记录以 `urn:anae:contract:sound-plan:v1` 引用 SoundPlan 契约。新增成员保持可选，旧文件仍合法。 | Programmer (M3-04a) |

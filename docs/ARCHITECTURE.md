@@ -73,6 +73,34 @@ project document stays authoritative, and the capability matrix (`support`) is w
 so a plan cannot claim a control binding the SDK does not have. Contracts:
 [sound-plan](contracts/sound-plan.md), [ADR 0013](adr/0013-sound-plan-driven-authoring.md).
 
+**Iterative editing** (`services/anae-api/anae_agent/editplan.py` + the edit branch of
+`app.py`, M3-05) keeps the SoundGraph as the only source of truth for a local edit. The model
+authors a versioned SoundEditPlan (intent, targets, preserve constraints, shared-structure impact,
+expected changes); the host validates it against the live graph, catalog, locks and the applied
+SoundPlan (used only as a targeting hint; its mapping is re-evaluated live), then lets the model
+propose restricted incremental operations (including `node.remove`/`connection.remove` in edit mode
+only). After the isolated build the host compares the *real* candidate graph with the *real* current
+graph (semantic diff: module, parameter values, envelope points, connection endpoints, output,
+timeline), rejects any undeclared or preserve-breaking change, probes a throw-away render so a
+draft is actually auditionable, and routes a failed check through the same one-repair budget. The
+original SoundPlan body and `appliedRevision` stay immutable; its mapping is re-evaluated against
+the edited graph and the edit record (`edits[]`) stores intent, plan, revisions, diff, preserve and
+shared-impact verdicts. Contracts: [sound-edit-plan](contracts/sound-edit-plan.md),
+[ADR 0014](adr/0014-iterative-local-editing.md).
+
+**History isolation and reference resolution** (M3-05a, `app.py` + `editplan.py`): every project
+identity (canonical path, or a session-scoped key while unsaved) owns a history *generation* and a
+bounded set of cleared record ids. An explicit clear captures the disk bundle and live records,
+deletes the file, bumps the generation, drops every window's in-memory plans/edits and tombstones the
+ids, so a stale bundle write, a late task started before the clear, a reopen or a restart cannot
+resurrect cleared history; tasks capture the generation at start and refused records are never
+stored. Display history (`GET /agent/edits`) stays complete, but the model only ever receives one
+*reference edit* chosen by `select_reference_edit`: applied, same conversation, applied revision not
+ahead of the graph, targets still present, and `state=applied|modified` from re-checking the recorded
+after-values against the live graph. Model generation parameters share one precedence chain
+(`model_params.py`): server safety bounds > explicit profile settings (clamped and reported) > task
+defaults; the effective values are recorded as `model.params` in plans and execution summaries.
+
 **Native engine** (`packages/native-engine`) compiles a prepared
 `anae-native-plan/1` into a miniaudio node graph and renders PCM. The render path
 parses nothing, allocates nothing and takes no locks; plan swaps carry compatible

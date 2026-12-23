@@ -13,6 +13,7 @@ the candidate graph really contains.
 from __future__ import annotations
 
 import json
+import os
 import struct
 import sys
 import unittest
@@ -143,6 +144,16 @@ def metal_plan() -> dict:
     }
 
 
+def recording_plan():
+    plan = metal_plan()
+    layer = plan["layers"][0]
+    layer["candidateModules"] = ["anae.sample-player@0.2.0"]
+    layer["nodes"][0].update(moduleId="anae.sample-player", moduleVersion="0.2.0",
+                             parameters=dict(sampleId=1, loop=0),
+                             sampleTarget=dict(attack=.8, motion=.5, brightness=.3, speed=.8))
+    return plan
+
+
 def metal_operations() -> list:
     """The generation model's answer: the plan's sketch, port ids resolved."""
 
@@ -201,7 +212,10 @@ def plan_reply(plan: dict, summary: str = "金属碰撞设计") -> str:
 def wav_frames(payload: bytes) -> int:
     if len(payload) < 44 or payload[:4] != b"RIFF":
         return 0
-    return struct.unpack("<I", payload[40:44])[0]
+    import io
+    import wave
+    with wave.open(io.BytesIO(payload)) as reader:
+        return reader.getnframes()
 
 
 def types_of(events: list) -> list:
@@ -212,7 +226,17 @@ class PlanDrivenPipelineTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.fake = FakeModelServer().start()
-        cls.service = LiveAgentService().start()
+        cls.service = LiveAgentService()
+        root = cls.service.temp_dir
+        import hashlib
+        raw = struct.pack("<hh", 2000, -2000)*4800
+        digest = hashlib.sha256(raw).hexdigest()
+        (root/(digest+".pcm")).write_bytes(raw)
+        (root/"index.json").write_text(json.dumps(dict(
+            version=2, sources={"fixture": dict(digest=digest, rate=16000, sha256=digest)},
+            windows=[dict(source="fixture", start=0, length=9600,
+                          attack=.8, motion=.5, brightness=.3, flatness=.1)])))
+        cls.service.start(ANAE_SAMPLE_LIBRARY=os.getenv("ANAE_TEST_LIBRARY", str(root)))
         cls.service.configure_profile(cls.fake.base_url, model="fake-chat")
         cls.client = cls.service.client
         # Warm the isolation capability probe once so per-test timing is stable.
@@ -331,6 +355,64 @@ class PlanDrivenPipelineTest(unittest.TestCase):
         self.assertEqual(one.json["value"]["plan"]["layers"][0]["layerId"],
                          "impact-transient")
 
+    def test_expired_recording_cannot_replace_project(self):
+        self.script(recording_plan())
+        events = self.start_task()
+        draft = next(e["payload"]["draft"] for e in events if e["type"] == "draft.created")
+        project = f"{PROJECTS}/{self.session}"
+        url = project+"/agent/drafts/"+draft["draftId"]
+        self.assertEqual(self.client.post(project+"/commands", {
+            "operations": metal_operations()}).status_code, 200)
+        for action in ("preview", "apply"):
+            result = self.client.post(url+"/"+action, {})
+            self.assertEqual(result.json["error"]["code"], "REVISION_CONFLICT")
+        self.assertFalse(self.client.get(project).json["value"]["samples"]["sampleBindings"])
+
+    def test_recording(self):
+        plan = recording_plan()
+        self.script(plan)
+        events = self.start_task("做一个带自然碎屑感的短促碰击，余音能调")
+        drafts = [e["payload"]["draft"] for e in events if e["type"] == "draft.created"]
+        self.assertTrue(drafts, str(events[-2:])[-1500:])
+        self.assertNotIn("_samples", str(events))
+        project = f"{PROJECTS}/{self.session}"
+        url = project+"/agent/drafts/"+drafts[0]["draftId"]
+        preview = self.client.request("POST", url+"/preview", {})
+        self.assertEqual(preview.status_code, 200, preview.body[:300])
+        self.assertTrue(any(preview.body[44:]))
+        self.assertEqual(self.revision(), self.base_revision)
+        applied = self.client.post(url+"/apply", {})
+        self.assertEqual(applied.status_code, 200, applied.text[:300])
+        self.assertEqual(self.revision(), self.base_revision+1)
+        for action in ("undo", "redo"):
+            result = self.client.post(project+"/"+action, {})
+            self.assertEqual(result.status_code, 200, result.text[:300])
+            self.assertEqual(bool(self.graph()["nodes"]), action == "redo")
+            bindings = self.client.get(project).json["value"]["samples"]["sampleBindings"]
+            self.assertEqual(bool(bindings), action == "redo")
+        saved = self.client.post(project+"/save", {"path": "sample.soundgraph"})
+        self.assertEqual(saved.status_code, 200, saved.text[:300])
+        doc = json.loads((self.service.sessions_dir/"sample.soundgraph").read_text(encoding="utf8"))
+        self.assertEqual(doc["sampleBindings"]["impact-burst"]["assetId"], doc["assets"][0]["assetId"])
+
+        self.client.post(project+"/close", {})
+        reopened = self.client.post(PROJECTS+"/open", {"path": "sample.soundgraph"})
+        sid = reopened.json["value"]["sessionId"]
+        audio = self.client.request("POST", f"{PROJECTS}/{sid}/preview", {"durationSeconds": 1})
+        self.assertTrue(audio.body == preview.body, "preview changed after reopen")
+
+    def test_twelve_second_preview(self):
+        plan = metal_plan()
+        plan["intent"]["durationSeconds"] = 12
+        self.script(plan, metal_operations())
+        events = self.start_task()
+        draft = next(e["payload"]["draft"] for e in events if e["type"] == "draft.created")
+        url = f"{PROJECTS}/{self.session}/agent/drafts/{draft['draftId']}/preview"
+        preview = self.client.request("POST", url, {"durationSeconds": 12})
+        self.assertEqual(preview.status_code, 200, preview.body[:300])
+        self.assertEqual(wav_frames(preview.body), 12*48000)
+        self.assertEqual(self.revision(), self.base_revision)
+
     def test_preview_leaves_project_untouched_and_renders_real_audio(self) -> None:
         self.script(metal_plan(), metal_operations())
         events = self.start_task()
@@ -376,12 +458,15 @@ class PlanDrivenPipelineTest(unittest.TestCase):
     def test_invalid_plan_fails_before_any_graph_write(self) -> None:
         broken = metal_plan()
         broken["layers"][1]["nodes"][0]["parameters"]["frequency"] = 9000
-        self.fake.plans = [plan_reply(broken)]
+        # M3-05b: one bounded repair attempt; both replies are invalid, so the
+        # plan is still refused and nothing is generated or written.
+        self.fake.plans = [plan_reply(broken), plan_reply(broken)]
         self.fake.contents = [json.dumps({"summary": "x",
                                          "operations": metal_operations()})]
         before = self.revision()
         events = self.start_task()
         kinds = types_of(events)
+        self.assertIn("plan.repair.started", kinds)
         self.assertIn("plan.failed", kinds)
         self.assertNotIn("plan.created", kinds)
         self.assertNotIn("execution.started", kinds)
@@ -392,8 +477,8 @@ class PlanDrivenPipelineTest(unittest.TestCase):
         self.assertEqual(self.graph()["nodes"], [])
 
     def test_unknown_plan_version_is_rejected(self) -> None:
-        self.fake.plans = [plan_reply({"schemaVersion": "2.0", "intent": {},
-                                       "layers": []})]
+        bad = plan_reply({"schemaVersion": "2.0", "intent": {}, "layers": []})
+        self.fake.plans = [bad, bad]
         self.fake.contents = []
         events = self.start_task()
         kinds = types_of(events)
@@ -403,10 +488,12 @@ class PlanDrivenPipelineTest(unittest.TestCase):
         self.assertIn("PLAN_", failed["payload"]["error"]["code"])
 
     def test_malformed_json_reply_is_not_a_plan(self) -> None:
-        self.fake.plans = ["这不是 JSON，只是一段解释文字。"]
+        self.fake.plans = ["这不是 JSON，只是一段解释文字。",
+                           "这仍然不是 JSON。"]
         self.fake.contents = []
         events = self.start_task()
         self.assertNotIn("plan.created", types_of(events))
+        self.assertIn("plan.repair.started", types_of(events))
         self.assertIn("plan.failed", types_of(events))
 
     def test_plan_needing_locked_content_is_refused(self) -> None:

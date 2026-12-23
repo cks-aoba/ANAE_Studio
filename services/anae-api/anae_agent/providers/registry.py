@@ -12,7 +12,8 @@ from typing import Any, Dict, List, Optional
 from ..contracts import ModelCapabilities, ResolvedProfile
 from .base import ModelProvider
 from .mock import MOCK_MODEL, MockProvider
-from .openai_compatible import DEFAULT_TIMEOUT_MS, OpenAICompatibleProvider
+from .openai_compatible import (DEFAULT_TIMEOUT_MS, JSON_MODE_PRESETS,
+                                OpenAICompatibleProvider)
 
 #: Ordered as the settings panel renders them: cloud, local, custom, mock.
 PRESETS: List[Dict[str, Any]] = [
@@ -106,16 +107,20 @@ def preset_capabilities(item: Dict[str, Any]) -> Dict[str, Any]:
         capabilities = capabilities.to_dict()
         capabilities["syntheticUsage"] = True
         return capabilities
-    capabilities = ModelCapabilities(streaming=True, tools=False, json_mode=False,
+    json_mode = str(item.get("id") or "") in JSON_MODE_PRESETS
+    capabilities = ModelCapabilities(streaming=True, tools=False, json_mode=json_mode,
                                      usage_reporting=True, model_listing=True).to_dict()
     capabilities["requiresApiKey"] = bool(item.get("requiresApiKey"))
     capabilities["verified"] = bool(item.get("verified"))
     return capabilities
 
 
-def create_provider(profile: ResolvedProfile) -> ModelProvider:
+def create_provider(profile: ResolvedProfile,
+                    timeout_ms: Optional[int] = None) -> ModelProvider:
     config = profile.config
-    timeout = config.options.timeout_ms or DEFAULT_TIMEOUT_MS
+    # An explicit profile timeout stays the upper bound; otherwise a structured
+    # task may request its own (longer) stage timeout.
+    timeout = config.options.timeout_ms or timeout_ms or DEFAULT_TIMEOUT_MS
     if config.kind == "mock":
         return MockProvider(model=config.model_id or MOCK_MODEL)
     return OpenAICompatibleProvider(

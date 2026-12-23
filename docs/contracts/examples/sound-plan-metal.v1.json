@@ -424,7 +424,8 @@
       "outputTokens": 1287,
       "totalTokens": 3648
     },
-    "synthetic": null
+    "synthetic": null,
+    "params": null
   },
   "support": {
     "host": "anae-sound-plan/1",

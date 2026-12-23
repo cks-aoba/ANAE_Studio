@@ -14,6 +14,11 @@ import type { MessageKey } from "../i18n/index.ts";
 import type {
   AgentDraftExecution,
   AgentSoundDraft,
+  SoundEditDisplay,
+  SoundEditDiff,
+  SoundEditNote,
+  SoundEditPlan,
+  SoundEditScope,
 } from "../../../../packages/anae-api-client/src/index.ts";
 import type { DraftStage, DraftStageId } from "../studio/agent/draft-timeline.ts";
 
@@ -26,17 +31,154 @@ const props = defineProps<{
   previewError: string | null;
   busy: boolean;
   t: (key: MessageKey, params?: Readonly<Record<string, string | number>>) => string;
+  /** M3-05a: live edit facts (fall back to the draft's own payload). */
+  editPlan?: SoundEditPlan | null;
+  editScope?: SoundEditScope | null;
+  editDiff?: SoundEditDiff | null;
+  editNotes?: readonly SoundEditNote[];
+  editDisplay?: SoundEditDisplay | null;
+  /** M3-05a: which side of the A/B audition is the current <audio> source. */
+  previewSide?: "base" | "candidate" | null;
+  previewRenderingSide?: "base" | "candidate" | null;
 }>();
 
 const emit = defineEmits<{
   (e: "apply"): void;
   (e: "discard"): void;
   (e: "preview"): void;
+  (e: "preview-side", side: "base" | "candidate"): void;
   (e: "clear-preview"): void;
 }>();
 
 const applied = computed(() => props.draft.status === "applied");
 const expired = computed(() => props.draft.status === "expired");
+// -- M3-05a: local edit display ----------------------------------------
+const editMode = computed(() => props.draft.mode === "edit");
+const editPlan = computed<SoundEditPlan | null>(() =>
+  props.editPlan ?? props.draft.editPlan ?? null);
+const editScope = computed<SoundEditScope | null>(() =>
+  props.editScope ?? props.draft.editScope ?? null);
+const editDiff = computed<SoundEditDiff | null>(() =>
+  props.editDiff ?? props.draft.editDiff ?? null);
+const editNotes = computed<readonly SoundEditNote[]>(() =>
+  props.editNotes ?? props.draft.editNotes ?? []);
+const editDisplay = computed<SoundEditDisplay | null>(() =>
+  props.editDisplay ?? props.draft.editDisplay ?? null);
+const editIntent = computed(() => {
+  const intent = editDisplay.value?.intent ?? editPlan.value?.intent ?? null;
+  return {
+    summary: intent?.summary ?? props.draft.summary,
+    editType: intent?.editType ?? "",
+    requestText: intent?.requestText ?? props.draft.instruction,
+  };
+});
+const editTypeLabel = computed(() => {
+  const type = editIntent.value.editType;
+  if (type === "parameter") return props.t("agent.editTypeParameter");
+  if (type === "envelope") return props.t("agent.editTypeEnvelope");
+  if (type === "structure") return props.t("agent.editTypeStructure");
+  if (type === "clarify") return props.t("agent.editTypeClarify");
+  return type;
+});
+const parameterRows = computed(() => {
+  const fromDisplay = editDisplay.value?.targets?.parameters;
+  if (fromDisplay !== undefined && fromDisplay.length > 0) return fromDisplay;
+  // Fallback: real semantic diff entries (still host facts, unit may be empty).
+  const rows: NonNullable<SoundEditDisplay["targets"]>["parameters"][number][] = [];
+  for (const node of editDiff.value?.nodes.changed ?? []) {
+    for (const change of node.changes) {
+      if (change.field !== "parameters" || typeof change.parameterId !== "string") continue;
+      rows.push({
+        nodeId: node.nodeId,
+        parameterId: change.parameterId,
+        moduleId: change.moduleId ?? null,
+        unit: change.unit ?? "",
+        before: typeof change.before === "number" ? change.before : null,
+        expectedValue: typeof change.after === "number" ? change.after : null,
+      });
+    }
+  }
+  return rows;
+});
+const envelopeRows = computed(() => editDisplay.value?.targets?.envelopes ?? []);
+const newNodes = computed(() => editDisplay.value?.targets?.newNodes
+  ?? (editPlan.value?.targets?.newNodes ?? []).map((node) => ({
+    nodeId: node.nodeId,
+    moduleId: node.moduleId,
+    moduleVersion: node.moduleVersion,
+    layerId: node.layerId ?? undefined,
+    purpose: node.purpose ?? "",
+  })));
+const removedNodes = computed(() => editDisplay.value?.targets?.removeNodes
+  ?? (editPlan.value?.targets?.removeNodes ?? []).map((node) => ({
+    nodeId: node.nodeId,
+    reason: node.reason ?? "",
+  })));
+const newConnections = computed(() => editDisplay.value?.targets?.newConnections
+  ?? editPlan.value?.targets?.newConnections ?? []);
+const removedConnections = computed(() => editDisplay.value?.targets?.removeConnections
+  ?? editPlan.value?.targets?.removeConnections ?? []);
+const outputTarget = computed(() => editDisplay.value?.targets?.output
+  ?? editPlan.value?.targets?.output ?? null);
+const preserveRows = computed(() => editScope.value?.preserve ?? []);
+const sharedImpactRows = computed(() => editScope.value?.sharedImpact ?? []);
+const affectedLayers = computed(() => {
+  const layers = editScope.value?.affectedLayerIds ?? [];
+  const names = editScope.value?.affectedGraphLayers ?? [];
+  return [...new Set([...layers, ...names])];
+});
+const violations = computed(() => editScope.value?.violations ?? []);
+const scopePassed = computed(() => editScope.value?.passed ?? null);
+const targetLayers = computed(() => editDisplay.value?.targets?.layers ?? []);
+const targetNodeIds = computed(() => editDisplay.value?.targets?.nodes ?? []);
+const editDraftReady = computed(() => editMode.value && !applied.value && !expired.value);
+function numberText(value: unknown): string {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
+  }
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+function withUnit(value: unknown, unit: string | undefined): string {
+  const text = numberText(value);
+  const suffix = unit === undefined || unit === "" ? "" : ` ${unit}`;
+  return `${text}${suffix}`;
+}
+function envelopeCount(points: unknown): string {
+  if (!Array.isArray(points)) return "—";
+  return String(points.length);
+}
+function changeLabel(change: string | undefined): string {
+  if (change === "increase" || change === "higher") return props.t("agent.editChangeIncrease");
+  if (change === "decrease" || change === "lower") return props.t("agent.editChangeDecrease");
+  if (change === "set") return props.t("agent.editChangeSet");
+  if (change === "remove") return props.t("agent.editChangeRemove");
+  if (change === "add") return props.t("agent.editChangeAdd");
+  return props.t("agent.editChangeSet");
+}
+function connectionText(item: unknown): string {
+  if (item === null || typeof item !== "object") return "";
+  const record = item as Readonly<Record<string, unknown>>;
+  const from = record["from"] as Readonly<Record<string, unknown>> | undefined;
+  const to = record["to"] as Readonly<Record<string, unknown>> | undefined;
+  const id = typeof record["connectionId"] === "string" ? record["connectionId"] : "";
+  return `${id} · ${String(from?.["nodeId"] ?? "?")}.${String(from?.["portId"] ?? "?")} → ${
+    String(to?.["nodeId"] ?? "?")}.${String(to?.["portId"] ?? "?")}`;
+}
+function preserveText(item: Readonly<Record<string, unknown>>): string {
+  const kind = typeof item["kind"] === "string" ? item["kind"] : "";
+  const id = typeof item["id"] === "string" ? item["id"] : "";
+  const ok = item["ok"] === true;
+  return `${ok ? "✓" : "✗"} ${kind} ${id}`;
+}
+const previewSideValue = computed(() => props.previewSide ?? null);
+function previewButtonState(side: "base" | "candidate"): string {
+  if (props.previewRenderingSide === side) return "loading";
+  if (previewSideValue.value === side) return "active";
+  return "idle";
+}
 const execution = computed<AgentDraftExecution | null>(() => props.draft.execution ?? null);
 const diff = computed(() => props.draft.diff ?? {
   addedNodes: [], removedNodes: [], addedConnections: [], removedConnections: [],
@@ -54,6 +196,12 @@ const stageLabels: Readonly<Record<DraftStageId, MessageKey>> = {
   execution: "agent.draftStageExecution",
   mapping: "agent.draftStageMapping",
   building: "agent.draftStageBuilding",
+  editRead: "agent.editStageRead",
+  editLocate: "agent.editStageLocate",
+  editDependencies: "agent.editStageDependencies",
+  editRender: "agent.editStageRender",
+  editDiff: "agent.editStageDiff",
+  editConstraints: "agent.editStageConstraints",
 };
 const isolation = computed(() => execution.value?.isolation ?? null);
 const isolationLabel = computed(() => {
@@ -117,11 +265,133 @@ function diagnosticLine(item: Readonly<Record<string, unknown>>): string {
   <section class="draft-card" :class="{ applied }" :data-draft-id="draft.draftId">
     <header class="draft-head">
       <div>
-        <strong>{{ t(applied ? "agent.draftAppliedTitle" : expired ? "agent.draftExpiredTitle" : "agent.draftTitle") }}</strong>
-        <p class="draft-summary">{{ draft.summary }}</p>
+        <strong>{{ t(editMode
+          ? (applied ? "agent.editAppliedTitle" : expired ? "agent.editExpiredTitle" : "agent.editTitle")
+          : (applied ? "agent.draftAppliedTitle" : expired ? "agent.draftExpiredTitle" : "agent.draftTitle")) }}</strong>
+        <p class="draft-summary" data-edit-intent>{{ editMode ? editIntent.summary : draft.summary }}</p>
+        <p v-if="editMode && draft.summary.includes('听音反馈 · ')" class="draft-summary" data-listen-review>
+          <strong>听音反馈</strong> {{ draft.summary.split('听音反馈 · ').at(-1) }}
+        </p>
+        <p v-if="editMode && editTypeLabel" class="edit-intent-meta">
+          <span class="edit-type-badge" data-edit-type>{{ editTypeLabel }}</span>
+          <span v-if="editIntent.requestText" class="edit-request">{{ editIntent.requestText }}</span>
+        </p>
       </div>
       <span class="draft-count">{{ t("agent.draftOps", { count: draft.operationCount }) }}</span>
     </header>
+
+    <section v-if="editMode" class="edit-detail" data-edit-detail>
+      <div v-if="editScope" class="edit-scope-verdict" :data-scope-passed="scopePassed ? 'true' : 'false'">
+        <span class="edit-verdict">{{ scopePassed
+          ? t("agent.editScopePassed") : t("agent.editScopeBlocked") }}</span>
+        <span v-if="affectedLayers.length > 0" class="edit-affected">
+          {{ t("agent.editAffectedLayers", { layers: affectedLayers.join(", ") }) }}
+        </span>
+      </div>
+
+      <details v-if="parameterRows.length > 0 || envelopeRows.length > 0"
+               class="edit-section" open data-edit-params>
+        <summary>{{ t("agent.editTargetsTitle") }}</summary>
+        <table v-if="parameterRows.length > 0" class="edit-table">
+          <thead>
+            <tr>
+              <th>{{ t("agent.editColTarget") }}</th>
+              <th>{{ t("agent.editColBefore") }}</th>
+              <th>{{ t("agent.editColAfter") }}</th>
+              <th>{{ t("agent.editColChange") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in parameterRows" :key="`${row.nodeId}.${row.parameterId}`"
+                :data-parameter="`${row.nodeId}.${row.parameterId}`">
+              <td>
+                <code>{{ row.nodeId }}.{{ row.parameterId }}</code>
+                <small v-if="row.moduleId" class="edit-module">{{ row.moduleId }}</small>
+              </td>
+              <td data-before>{{ withUnit(row.before, row.unit) }}</td>
+              <td data-after>{{ withUnit(row.expectedValue, row.unit) }}</td>
+              <td>{{ changeLabel(row.change) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <ul v-if="envelopeRows.length > 0" class="edit-envelopes">
+          <li v-for="row in envelopeRows" :key="`${row.nodeId}.${row.parameterId}.env`"
+              :data-envelope="`${row.nodeId}.${row.parameterId}`">
+            <code>{{ row.nodeId }}.{{ row.parameterId }}</code>
+            <span>{{ t("agent.editEnvelopePoints", {
+              before: envelopeCount(row.before),
+              after: envelopeCount(row.expectedPoints),
+            }) }}</span>
+          </li>
+        </ul>
+      </details>
+
+      <details v-if="targetLayers.length > 0 || targetNodeIds.length > 0
+                    || newNodes.length > 0 || removedNodes.length > 0
+                    || newConnections.length > 0 || removedConnections.length > 0
+                    || outputTarget !== null"
+               class="edit-section" data-edit-structure>
+        <summary>{{ t("agent.editStructureTitle") }}</summary>
+        <ul class="edit-structure-list">
+          <li v-for="layer in targetLayers" :key="`layer-${layer.layerId}`" data-structure="layer">
+            {{ t("agent.editLayer", { layer: layer.name || layer.layerId }) }}
+            <small v-if="layer.nodeIds && layer.nodeIds.length > 0">{{ layer.nodeIds.join(", ") }}</small>
+          </li>
+          <li v-for="node in targetNodeIds" :key="`node-${node.nodeId}`" data-structure="node">
+            {{ t("agent.editNode", { node: node.nodeId, module: node.moduleId ?? "" }) }}
+          </li>
+          <li v-for="node in newNodes" :key="`new-${node.nodeId}`" data-structure="add-node">
+            {{ t("agent.editAddNode", { node: node.nodeId, module: node.moduleId }) }}
+          </li>
+          <li v-for="node in removedNodes" :key="`del-${node.nodeId}`" data-structure="remove-node">
+            {{ t("agent.editRemoveNode", { node: node.nodeId }) }}
+          </li>
+          <li v-for="item in newConnections" :key="`conn-add-${connectionText(item)}`" data-structure="add-connection">
+            {{ t("agent.editAddConnection", { connection: connectionText(item) }) }}
+          </li>
+          <li v-for="item in removedConnections" :key="`conn-del-${connectionText(item)}`" data-structure="remove-connection">
+            {{ t("agent.editRemoveConnection", { connection: connectionText(item) }) }}
+          </li>
+          <li v-if="outputTarget !== null" data-structure="output">
+            {{ t("agent.editOutput", { output: `${String(outputTarget.nodeId)}.${String(outputTarget.portId)}` }) }}
+          </li>
+        </ul>
+      </details>
+
+      <details v-if="preserveRows.length > 0" class="edit-section" open data-edit-preserve>
+        <summary>{{ t("agent.editPreserveTitle") }}</summary>
+        <ul class="edit-preserve-list">
+          <li v-for="item in preserveRows" :key="`${String(item.kind)}-${String(item.id)}`"
+              :data-preserve-ok="item.ok ? 'true' : 'false'">{{ preserveText(item as unknown as Readonly<Record<string, unknown>>) }}</li>
+        </ul>
+      </details>
+
+      <details v-if="sharedImpactRows.length > 0 || editScope" class="edit-section" data-edit-impact>
+        <summary>{{ t("agent.editImpactTitle") }}</summary>
+        <ul v-if="sharedImpactRows.length > 0" class="edit-impact-list">
+          <li v-for="item in sharedImpactRows" :key="item.nodeId">
+            <code>{{ item.nodeId }}</code> · {{ item.effect }} · {{ item.declared
+              ? t("agent.editImpactDeclared") : t("agent.editImpactUndeclared") }}
+          </li>
+        </ul>
+        <p v-else class="edit-no-impact">{{ t("agent.editNoSharedImpact") }}</p>
+      </details>
+
+      <details v-if="violations.length > 0" class="edit-section" open data-edit-violations>
+        <summary>{{ t("agent.editViolationsTitle") }}</summary>
+        <ul class="edit-violations">
+          <li v-for="(item, index) in violations.slice(0, 6)" :key="index">
+            <code>{{ item.code }}</code>: {{ item.message }}
+          </li>
+        </ul>
+      </details>
+
+      <ul v-if="editNotes.length > 0" class="edit-notes" data-edit-notes>
+        <li v-for="(note, index) in editNotes" :key="index">
+          <code>{{ note.code }}</code>: {{ note.message }}
+        </li>
+      </ul>
+    </section>
 
     <ol v-if="stages.length > 0" class="draft-stages" :data-stages="stages.length">
       <li v-for="stage in stages" :key="stage.id" :class="`stage-${stage.status}`"
@@ -161,17 +431,43 @@ function diagnosticLine(item: Readonly<Record<string, unknown>>): string {
     </details>
 
     <div v-if="!applied && !expired" class="draft-preview">
-      <button type="button" class="mini-btn" :disabled="busy || previewLoading"
-              data-action="preview" @click="emit('preview')">
-        {{ previewLoading ? t("agent.draftPreviewLoading") : t("agent.draftPreview") }}
-      </button>
+      <template v-if="editDraftReady">
+        <div class="ab-audition" role="group" :aria-label="t('agent.editAuditionTitle')">
+          <button type="button" class="mini-btn" :disabled="busy || previewLoading"
+                  :class="{ active: previewSideValue === 'base' }"
+                  :data-action="'preview-base'"
+                  :data-preview-state="previewButtonState('base')"
+                  @click="emit('preview-side', 'base')">
+            {{ previewRenderingSide === 'base'
+              ? t("agent.draftPreviewLoading") : t("agent.editAuditionBase") }}
+          </button>
+          <button type="button" class="mini-btn" :disabled="busy || previewLoading"
+                  :class="{ active: previewSideValue === 'candidate' }"
+                  :data-action="'preview-candidate'"
+                  :data-preview-state="previewButtonState('candidate')"
+                  @click="emit('preview-side', 'candidate')">
+            {{ previewRenderingSide === 'candidate'
+              ? t("agent.draftPreviewLoading") : t("agent.editAuditionCandidate") }}
+          </button>
+          <span v-if="previewSideValue" class="ab-current" data-preview-side>
+            {{ previewSideValue === 'base'
+              ? t("agent.editAuditionNowBase") : t("agent.editAuditionNowCandidate") }}
+          </span>
+        </div>
+      </template>
+      <template v-else>
+        <button type="button" class="mini-btn" :disabled="busy || previewLoading"
+                data-action="preview" @click="emit('preview')">
+          {{ previewLoading ? t("agent.draftPreviewLoading") : t("agent.draftPreview") }}
+        </button>
+      </template>
       <audio v-if="previewUrl" :src="previewUrl" controls preload="auto"
              class="draft-audio" data-draft-preview></audio>
       <button v-if="previewUrl" type="button" class="mini-btn ghost"
               data-action="clear-preview" @click="emit('clear-preview')">
         {{ t("agent.draftPreviewStop") }}
       </button>
-      <p v-if="previewError" class="draft-preview-error">{{ previewError }}</p>
+      <p v-if="previewError" class="draft-preview-error" data-preview-error>{{ previewError }}</p>
     </div>
 
     <div class="draft-actions">

@@ -8,11 +8,16 @@
  * reducer rejects foreign `runId`s).
  */
 
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   AneApiError,
   createAneApiClient,
+  editPlanNeedsClarification,
   parseSoundPlan,
+  soundEditDiffFromDraftPayload,
+  soundEditIdFromDraftPayload,
+  soundEditPlanFromDraftPayload,
+  soundEditScopeFromDraftPayload,
   soundPlanFromDraftPayload,
   type AneApiClient,
   type AgentCapabilities,
@@ -33,11 +38,18 @@ import {
   type ProjectHistoryBundle,
   type ProjectHistoryConversation,
   type ProjectHistoryMessage,
+  type ProjectHistoryEditRecord,
   type ProjectHistoryPlanRecord,
   type ProjectHistoryPlanStatus,
   type ProjectHistorySaved,
   type ProjectHistoryStatus,
   type ProjectSaveHistoryInfo,
+  type SoundEditClarification,
+  type SoundEditDiff,
+  type SoundEditDisplay,
+  type SoundEditNote,
+  type SoundEditPlan,
+  type SoundEditScope,
   type SoundPlan,
 } from "../../../../../packages/anae-api-client/src/index.ts";
 import type { AgentVisualPhase } from "../store/projectStore.ts";
@@ -213,17 +225,38 @@ export function useAgentChat(options: AgentChatOptions = {}) {
   const draftTaskPhase = ref<"idle" | "starting" | "context" | "model" | "validation"
     | "plan" | "repair" | "execution" | "mapping" | "building" | "completed"
     | "failed" | "cancelled">("idle");
+  const draftIntent = ref("");
   const draftTaskLabel = ref("");
   const draftTaskStartedAt = ref<number | null>(null);
   const draftElapsed = ref(0);
   const draftPreviewUrl = ref<string | null>(null);
   const draftPreviewLoading = ref(false);
   const draftPreviewError = ref<string | null>(null);
+  // -- M3-05a: local edit state ---------------------------------------
+  // The *display* history of applied/discarded edits is independent from the
+  // original SoundPlan's lifecycle (I-024: an edit draft never rewrites it).
+  const liveEditPlan = ref<SoundEditPlan | null>(null);
+  const liveEditScope = ref<SoundEditScope | null>(null);
+  const liveEditDiff = ref<SoundEditDiff | null>(null);
+  const liveEditNotes = ref<readonly SoundEditNote[]>([]);
+  const liveEditDisplay = ref<SoundEditDisplay | null>(null);
+  const editClarification = ref<SoundEditClarification | null>(null);
+  const editHistory = ref<readonly ProjectHistoryEditRecord[]>([]);
+  const editHistoryLoading = ref(false);
+  // A/B audition: the real candidate render and the real base render.
+  const basePreviewUrl = ref<string | null>(null);
+  const candidatePreviewUrl = ref<string | null>(null);
+  const previewSide = ref<"base" | "candidate" | null>(null);
+  const previewRenderingSide = ref<"base" | "candidate" | null>(null);
   const draftError = ref<{
-    message: string;
-    diagnostics: readonly Readonly<Record<string, unknown>>[];
-    operations: readonly Readonly<Record<string, unknown>>[];
-    instruction: string;
+    readonly message: string;
+    readonly code: string | null;
+    readonly stage: string | null;
+    readonly detail: string | null;
+    readonly retryable: boolean;
+    readonly diagnostics: readonly Readonly<Record<string, unknown>>[];
+    readonly operations: readonly Readonly<Record<string, unknown>>[];
+    readonly instruction: string;
   } | null>(null);
   // Unified entry: the model chooses chat / project question / draft.
   const routing = ref(false);
@@ -232,6 +265,8 @@ export function useAgentChat(options: AgentChatOptions = {}) {
   let draftStreamController: AbortController | null = null;
   let draftTimer: ReturnType<typeof setInterval> | null = null;
   let historySaveToken = 0;
+  // Monotonic token: only the newest preview render may become the audition.
+  let previewRequestToken = 0;
 
   const turns = computed<readonly AgentTurn[]>(() =>
     conversation.value === null ? [] : groupTurns(conversation.value.messages));
@@ -252,6 +287,16 @@ export function useAgentChat(options: AgentChatOptions = {}) {
   function emitPhase(next: AgentVisualPhase): void {
     options.onPhase?.(next);
   }
+
+  // Keep chat's request guard separate: a route hands off to sendChat/startDraft.
+  watch(() => routing.value || drafting.value, (busy) => {
+    if (busy) {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      emitPhase("working");
+    } else if (!working.value) {
+      emitPhase(soundDraft.value?.status === "created" && draftError.value === null ? "draft-ready" : "idle");
+    }
+  });
 
   function stopClock(): void {
     if (clock !== null) {
@@ -562,12 +607,19 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     soundDraft.value = null;
     livePlan.value = null;
     livePlanMapping.value = null;
+    liveEditPlan.value = null;
+    liveEditScope.value = null;
+    liveEditDiff.value = null;
+    liveEditNotes.value = [];
+    liveEditDisplay.value = null;
+    editClarification.value = null;
     draftArchive.value = [];
     runArchive.value = [];
     draftEvents.value = [];
     draftError.value = null;
     draftTaskId.value = null;
     draftTaskPhase.value = "idle";
+    draftIntent.value = "";
     draftTaskLabel.value = "";
     draftTaskStartedAt.value = null;
     draftElapsed.value = 0;
@@ -588,6 +640,8 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     historyRelinkPending.value = false;
     historyPlans.value = [];
     restoredPlanRecord.value = null;
+    editHistory.value = [];
+    editHistoryLoading.value = false;
     historySync.value = { projectSaved: false, historySaved: false, path: null, message: null };
     run.value = createAgentRunView();
     agentError.value = null;
@@ -622,9 +676,15 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         conversation.value = null;
         historyPlans.value = [];
         restoredPlanRecord.value = null;
+        editHistory.value = [];
         return;
       }
       historyConversations.value = snapshot.bundle.conversations;
+      // M3-05a: display history of edits comes from the bundle first and is
+      // then refreshed from the server (which applies generation/tombstone
+      // filters, so a cleared record can never come back).
+      editHistory.value = snapshot.bundle.edits ?? [];
+      void refreshEditHistory(scope);
       runArchive.value = snapshot.bundle.runs;
       draftArchive.value = snapshot.bundle.drafts.map(draftFromHistory);
       historyPlans.value = snapshot.bundle.plans ?? [];
@@ -649,6 +709,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       conversation.value = null;
       historyPlans.value = [];
       restoredPlanRecord.value = null;
+      editHistory.value = [];
     } finally {
       if (isCurrentScope(epoch, scope)) historyLoading.value = false;
     }
@@ -1087,6 +1148,9 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       resetDraftState();
       historyPlans.value = [];
       restoredPlanRecord.value = null;
+      editHistory.value = [];
+      editHistoryLoading.value = false;
+      previewRequestToken += 1;
       runArchive.value = [];
       conversation.value = null;
       run.value = createAgentRunView();
@@ -1237,36 +1301,165 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     ].slice(0, 24);
   }
 
-  function clearDraftPreview(): void {
-    if (draftPreviewUrl.value !== null) {
-      try { URL.revokeObjectURL(draftPreviewUrl.value); } catch { /* session only */ }
-    }
-    draftPreviewUrl.value = null;
-    draftPreviewError.value = null;
-    draftPreviewLoading.value = false;
+  function revokePreviewUrl(url: string | null): void {
+    if (url === null) return;
+    try { URL.revokeObjectURL(url); } catch { /* session only */ }
   }
 
-  /** Real native-engine render of the unapplied candidate graph. */
-  async function previewSoundDraft(): Promise<boolean> {
+  function upsertHistoryEdit(record: ProjectHistoryEditRecord): void {
+    editHistory.value = [
+      record,
+      ...editHistory.value.filter((item) => item.editId !== record.editId),
+    ].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))
+      .slice(-50);
+  }
+
+  /**
+   * Build the *display* record for the current edit draft from its real host
+   * payload. Creating/applying/discarding a local edit never touches the
+   * original SoundPlan record (I-024).
+   */
+  function editRecordFromDraft(draft: AgentSoundDraft,
+                               status: ProjectHistoryEditRecord["status"] | null = null,
+                               applied = false): ProjectHistoryEditRecord | null {
+    if (draft.mode !== "edit") return null;
+    const editId = soundEditIdFromDraftPayload({ draft }) ?? draft.editId ?? null;
+    if (editId === null) return null;
+    const existing = editHistory.value.find((item) => item.editId === editId) ?? null;
+    const plan = draft.editPlan ?? existing?.editPlan ?? null;
+    const scope = draft.editScope ?? null;
+    const now = new Date().toISOString();
+    return {
+      editId,
+      conversationId: draft.conversationId ?? existing?.conversationId ?? null,
+      draftId: draft.draftId,
+      status: status ?? existing?.status ?? "validated",
+      createdAt: existing?.createdAt ?? draft.createdAt,
+      updatedAt: now,
+      baseGraphRevision: draft.baseGraphRevision ?? existing?.baseGraphRevision ?? null,
+      appliedRevision: status === "applied"
+        ? (project.value?.graphRevision ?? null)
+        : (existing?.appliedRevision ?? null),
+      appliedAt: status === "applied" ? now : (existing?.appliedAt ?? null),
+      instruction: draft.instruction ?? existing?.instruction ?? null,
+      summary: draft.summary ?? existing?.summary ?? null,
+      editType: (plan?.intent?.editType ?? existing?.editType ?? null) as never,
+      planId: draft.planId ?? existing?.planId ?? null,
+      editPlan: plan as never,
+      scopeCheck: (scope ?? existing?.scopeCheck ?? null) as never,
+      model: (plan?.model as never) ?? (existing?.model ?? null),
+      provider: draft.provider ?? existing?.provider ?? null,
+      usage: (existing?.usage ?? null) as never,
+      latencyMs: draft.latencyMs ?? existing?.latencyMs ?? null,
+    };
+  }
+
+  /** Server history is authoritative; fall back to the bundle's `edits[]`. */
+  async function refreshEditHistory(scope: { sessionId: string }): Promise<void> {
+    editHistoryLoading.value = true;
+    try {
+      editHistory.value = await client.listAgentEdits(scope.sessionId);
+    } catch {
+      // Keep whatever the history bundle delivered; the Studio stays usable.
+    } finally {
+      editHistoryLoading.value = false;
+    }
+  }
+
+  async function answerClarification(candidateLabel: string): Promise<boolean> {
+    const clarification = editClarification.value;
+    const text = candidateLabel.trim();
+    if (clarification === null || text === "") return false;
+    editClarification.value = null;
+    return send({ text });
+  }
+
+  function clearDraftPreview(): void {
+    // Stop and release every rendered candidate; a later apply/discard must
+    // never leave a playable object URL behind.
+    revokePreviewUrl(draftPreviewUrl.value);
+    revokePreviewUrl(basePreviewUrl.value);
+    revokePreviewUrl(candidatePreviewUrl.value);
+    draftPreviewUrl.value = null;
+    basePreviewUrl.value = null;
+    candidatePreviewUrl.value = null;
+    previewSide.value = null;
+    previewRenderingSide.value = null;
+    draftPreviewError.value = null;
+    draftPreviewLoading.value = false;
+    previewRequestToken += 1;
+  }
+
+  /**
+   * Real native-engine render of one side of an unapplied draft.
+   *
+   * The edit card offers an A/B audition: `base` is the current project, the
+   * `candidate` is the modified graph. Only one render runs at a time; a late
+   * response for an older side/epoch is revoked and never replaces the audio
+   * the user is currently auditioning.
+   */
+  async function previewSoundDraft(side: "base" | "candidate" | null = null): Promise<boolean> {
     const draft = soundDraft.value;
     const scope = project.value;
     if (draft === null || scope === null) return false;
-    clearDraftPreview();
-    draftPreviewLoading.value = true;
+    if (draft.status !== "created") return false;
+    const wanted: "base" | "candidate" = side ?? "candidate";
     const epoch = scopeEpoch;
+    previewRequestToken += 1;
+    const token = previewRequestToken;
+    previewRenderingSide.value = wanted;
+    draftPreviewLoading.value = true;
+    draftPreviewError.value = null;
     try {
+      const plan = draft.plan;
+      const requested = plan?.intent.designType === "procedural"
+        ? plan.procedural?.previewSeconds ?? plan.intent.durationSeconds
+        : plan?.intent.durationSeconds;
+      const durationSeconds = requested && Number.isFinite(requested) && requested > 0
+        ? Math.min(requested, 60) : 3;
+      const effective = draft.mode === "edit"
+        ? { durationSeconds, side: wanted }
+        : { durationSeconds };
       const rendered = await client.previewSoundDraft(scope.sessionId, draft.draftId,
-                                                      { durationSeconds: 1 });
-      if (epoch !== scopeEpoch) return false;
-      draftPreviewUrl.value = URL.createObjectURL(rendered.wav);
+                                                      effective);
+      const url = URL.createObjectURL(rendered.wav);
+      if (epoch !== scopeEpoch || token !== previewRequestToken
+          || soundDraft.value?.draftId !== draft.draftId) {
+        // The user switched side/draft/scope meanwhile: drop this response.
+        revokePreviewUrl(url);
+        return false;
+      }
+      const target = wanted === "base" ? basePreviewUrl : candidatePreviewUrl;
+      revokePreviewUrl(target.value);
+      target.value = url;
+      draftPreviewUrl.value = url; // single <audio> source = active side
+      previewSide.value = wanted;
       return true;
     } catch (error) {
-      if (epoch !== scopeEpoch) return false;
+      if (epoch !== scopeEpoch || token !== previewRequestToken) return false;
       draftPreviewError.value = errorFrom(error).message;
       return false;
     } finally {
-      if (epoch === scopeEpoch) draftPreviewLoading.value = false;
+      if (epoch === scopeEpoch && token === previewRequestToken) {
+        draftPreviewLoading.value = false;
+        previewRenderingSide.value = null;
+      }
     }
+  }
+
+  function selectPreviewSide(side: "base" | "candidate"): void {
+    if (side === "base" && basePreviewUrl.value === null) {
+      void previewSoundDraft("base");
+      return;
+    }
+    if (side === "candidate" && candidatePreviewUrl.value === null) {
+      void previewSoundDraft("candidate");
+      return;
+    }
+    const url = side === "base" ? basePreviewUrl.value : candidatePreviewUrl.value;
+    if (url === null) return;
+    draftPreviewUrl.value = url;
+    previewSide.value = side;
   }
 
   function applyDraftTaskEvent(event: {
@@ -1296,6 +1489,53 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         if (plan !== null) upsertHistoryPlan({ plan, mapping: mappingView });
       }
     }
+    // -- M3-05a: local edit events -----------------------------------
+    if (event.type === "edit.started") {
+      liveEditPlan.value = null;
+      liveEditScope.value = null;
+      liveEditDiff.value = null;
+      liveEditNotes.value = [];
+      liveEditDisplay.value = null;
+      editClarification.value = null;
+    }
+    if (event.type === "edit.plan.created") {
+      const plan = soundEditPlanFromDraftPayload(event.payload);
+      if (plan !== null) liveEditPlan.value = plan;
+      const notes = event.payload["notes"];
+      liveEditNotes.value = Array.isArray(notes)
+        ? (notes as readonly SoundEditNote[]) : [];
+    }
+    if (event.type === "edit.clarification") {
+      const question = event.payload["question"];
+      const candidates = event.payload["candidates"];
+      if (typeof question === "string" && question !== "") {
+        editClarification.value = {
+          needed: true,
+          question,
+          candidates: Array.isArray(candidates)
+            ? (candidates as SoundEditClarification["candidates"]) : [],
+        };
+      }
+    }
+    if (event.type === "edit.diff.computed") {
+      const diff = soundEditDiffFromDraftPayload(event.payload);
+      if (diff !== null) liveEditDiff.value = diff;
+    }
+    if (event.type === "edit.constraints.checked") {
+      const passed = event.payload["passed"] === true;
+      const scope = soundEditScopeFromDraftPayload(event.payload);
+      if (scope !== null) liveEditScope.value = scope;
+      else {
+        liveEditScope.value = {
+          passed,
+          violations: (event.payload["violations"] ?? []) as never,
+          diff: null as never,
+          preserve: (event.payload["preserve"] ?? []) as never,
+          sharedImpact: (event.payload["sharedImpact"] ?? []) as never,
+          summary: (event.payload["summary"] ?? {}) as never,
+        };
+      }
+    }
     if (event.type === "draft.created") {
       const draft = event.payload["draft"] as AgentSoundDraft | undefined;
       if (draft !== undefined) {
@@ -1306,12 +1546,40 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         // validation diagnostics from this same task.
         draftError.value = null;
         emitPhase("draft-ready");
+        if (draft.mode === "edit") {
+          // The edit draft's own display facts come straight from the host.
+          liveEditPlan.value = draft.editPlan ?? liveEditPlan.value;
+          liveEditScope.value = draft.editScope ?? liveEditScope.value;
+          liveEditDiff.value = draft.editDiff ?? liveEditDiff.value;
+          liveEditNotes.value = draft.editNotes ?? liveEditNotes.value;
+          liveEditDisplay.value = draft.editDisplay ?? liveEditDisplay.value;
+          const record = editRecordFromDraft(draft);
+          if (record !== null) upsertHistoryEdit(record);
+          // I-024: the original SoundPlan record is never rewritten here; the
+          // plan card still shows it read-only, but the edit is a separate
+          // record with its own lifecycle.
+          const originalPlan = soundPlanFromDraftPayload(event.payload);
+          if (originalPlan !== null && livePlan.value === null) {
+            livePlan.value = originalPlan;
+          }
+          if (event.payload["mapping"] !== undefined
+              && livePlanMapping.value === null) {
+            livePlanMapping.value = soundPlanMappingView(event.payload["mapping"]);
+          }
+        }
       }
       // The draft payload carries the authoritative plan+mapping pair for the
       // candidate it was built from; fall back to what `plan.created` delivered.
       const planFromDraft = soundPlanFromDraftPayload(event.payload) ?? livePlan.value;
       const mappingFromDraft = soundPlanMappingView(event.payload["mapping"]);
-      if (planFromDraft !== null) {
+      const editDraft = (event.payload["draft"] as AgentSoundDraft | undefined)?.mode === "edit";
+      if (editDraft) {
+        // A local edit proposes nothing new for the original plan: keep its
+        // applied record (and mapping) exactly as it is.
+        if (mappingFromDraft !== null && livePlanMapping.value === null) {
+          livePlanMapping.value = mappingFromDraft;
+        }
+      } else if (planFromDraft !== null) {
         const planChanged = livePlan.value?.planId !== planFromDraft.planId;
         livePlan.value = planFromDraft;
         if (planChanged) livePlanMapping.value = null;
@@ -1331,22 +1599,31 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       const conversationPayload = event.payload["conversation"] as AgentConversation | undefined;
       if (conversationPayload) conversation.value = conversationPayload;
     }
-    if (event.type === "validation.failed" || event.type === "draft.failed") {
+    if (event.type === "draft.failed") {
       const error = (event.payload["error"] ?? {}) as Readonly<Record<string, unknown>>;
       const diagnostics = (event.payload["diagnostics"] ?? []) as readonly Readonly<Record<string, unknown>>[];
       const operations = (event.payload["operations"] ?? []) as readonly Readonly<Record<string, unknown>>[];
+      // M3-05b: a draft-task failure is shown once, by the draft error card.
+      // Setting agentError here duplicated the same message in the global
+      // banner; global errors remain for routing/chat failures outside a task.
       draftError.value = {
         message: typeof error["message"] === "string" ? error["message"] : "草稿没有通过校验。",
+        code: typeof error["code"] === "string" ? error["code"] : null,
+        stage: typeof (event.payload["stage"]) === "string"
+          ? String(event.payload["stage"]) : null,
+        detail: typeof error["detail"] === "string" ? error["detail"] : null,
+        retryable: error["retryable"] !== false,
         diagnostics,
         operations,
         instruction: lastSend.value?.text ?? "",
       };
-      if (typeof error["code"] === "string") {
-        agentError.value = { code: error["code"],
-                            message: typeof error["message"] === "string" ? error["message"] : "草稿失败。" };
-      }
       drafting.value = false;
       stopDraftTimer();
+    }
+    if (event.type === "validation.failed") {
+      // A repairable validation failure keeps running; the final terminal event
+      // decides what the user sees. Keep the task alive and its stages visible.
+      drafting.value = true;
     }
     if (event.type === "draft.completed" || event.type === "draft.cancelled") {
       drafting.value = false;
@@ -1363,7 +1640,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     diagnostics: readonly Readonly<Record<string, unknown>>[];
     operations: readonly Readonly<Record<string, unknown>>[];
     instruction: string;
-  } | null): Promise<boolean> {
+  } | null, mode: "create" | "edit" | null = null): Promise<boolean> {
     const text = instruction.trim();
     if (text === "" || drafting.value || working.value) return false;
     const scope = project.value;
@@ -1385,9 +1662,17 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     soundDraft.value = null;
     livePlan.value = null;
     livePlanMapping.value = null;
+    liveEditPlan.value = null;
+    liveEditScope.value = null;
+    liveEditDiff.value = null;
+    liveEditNotes.value = [];
+    liveEditDisplay.value = null;
+    editClarification.value = null;
+    clearDraftPreview();
     restoredPlanRecord.value = null;
     draftEvents.value = [];
     draftTaskPhase.value = "starting";
+    draftIntent.value = text;
     draftTaskLabel.value = "准备工程上下文";
     draftTaskStartedAt.value = Date.now();
     draftElapsed.value = 0;
@@ -1408,6 +1693,9 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         instruction: text,
         conversationId,
         expectedGraphRevision: scope.graphRevision,
+        // Explicit routing decision: the server never has to guess create/edit
+        // from keywords or a stale pending-route memory.
+        ...(mode === null ? {} : { mode }),
         ...(repair !== null
           ? { repairDiagnostics: repair.diagnostics, repairOperations: repair.operations }
           : {}),
@@ -1438,9 +1726,13 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       if (epoch !== scopeEpoch) return false;
       if (error instanceof DOMException && error.name === "AbortError") return false;
       const failure = errorFrom(error);
-      agentError.value = failure;
+      // Same single-entry rule for a task that failed before its stream opened.
       draftError.value = {
         message: failure.message,
+        code: failure.code,
+        stage: "start",
+        detail: null,
+        retryable: true,
         diagnostics: [],
         operations: [],
         instruction: text,
@@ -1500,17 +1792,25 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         expectedGraphRevision: draft.baseGraphRevision ?? scope.graphRevision,
       });
       if (epoch !== scopeEpoch) return false;
-      soundDraft.value = { ...draft, status: "applied" };
-      if (livePlan.value !== null) {
-        upsertHistoryPlan({
-          plan: livePlan.value,
-          mapping: livePlanMapping.value,
-          status: "applied",
-          appliedRevision: applied.revision.graphRevision,
-          appliedAt: new Date().toISOString(),
-        });
-      }
       clearDraftPreview();
+      if (draft.mode === "edit") {
+        // I-024 (UI): the original SoundPlan record keeps its own lifecycle;
+        // only the edit record advances, with the real applied revision.
+        const record = editRecordFromDraft(draft, "applied", true);
+        if (record !== null) upsertHistoryEdit(record);
+        soundDraft.value = { ...draft, status: "applied" };
+      } else {
+        soundDraft.value = { ...draft, status: "applied" };
+        if (livePlan.value !== null) {
+          upsertHistoryPlan({
+            plan: livePlan.value,
+            mapping: livePlanMapping.value,
+            status: "applied",
+            appliedRevision: applied.revision.graphRevision,
+            appliedAt: new Date().toISOString(),
+          });
+        }
+      }
       draftArchive.value = draftArchive.value.map((item) =>
         item.draftId === draft.draftId ? { ...item, status: "applied" } : item);
       options.onDraftApplied?.(applied);
@@ -1524,7 +1824,10 @@ export function useAgentChat(options: AgentChatOptions = {}) {
         draftArchive.value = draftArchive.value.map((item) =>
           item.draftId === draft.draftId ? { ...item, status: "expired" } : item);
         soundDraft.value = { ...draft, status: "expired" };
-        if (livePlan.value !== null) {
+        if (draft.mode === "edit") {
+          const expired = editRecordFromDraft(draft, "expired");
+          if (expired !== null) upsertHistoryEdit(expired);
+        } else if (livePlan.value !== null) {
           upsertHistoryPlan({ plan: livePlan.value, status: "expired" });
         }
       }
@@ -1546,7 +1849,16 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       soundDraft.value = null;
       draftArchive.value = draftArchive.value.map((item) =>
         item.draftId === draft.draftId ? { ...item, status: "discarded" } : item);
-      if (livePlan.value !== null) {
+      if (draft.mode === "edit") {
+        const discarded = editRecordFromDraft(draft, "discarded");
+        if (discarded !== null) upsertHistoryEdit(discarded);
+        liveEditPlan.value = null;
+        liveEditScope.value = null;
+        liveEditDiff.value = null;
+        liveEditNotes.value = [];
+        liveEditDisplay.value = null;
+        editClarification.value = null;
+      } else if (livePlan.value !== null) {
         upsertHistoryPlan({ plan: livePlan.value, mapping: livePlanMapping.value, status: "discarded" });
       }
       draftEvents.value = [];
@@ -1694,7 +2006,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
       lastRouteAction.value = route.action;
       routing.value = false;
       if (route.action === "draft") {
-        return await startDraft(route.instruction || text, null);
+        return await startDraft(text, null, route.mode ?? null);
       }
       return await sendChat({ ...input, text }, route.context);
     } catch (error) {
@@ -1946,6 +2258,7 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     drafting,
     draftTaskId,
     draftTaskPhase,
+    draftIntent,
     draftTaskLabel,
     draftTaskStartedAt,
     draftElapsed,
@@ -1955,6 +2268,18 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     draftPreviewLoading,
     draftPreviewError,
     draftError,
+    liveEditPlan,
+    liveEditScope,
+    liveEditDiff,
+    liveEditNotes,
+    liveEditDisplay,
+    editClarification,
+    editHistory,
+    editHistoryLoading,
+    basePreviewUrl,
+    candidatePreviewUrl,
+    previewSide,
+    previewRenderingSide,
     routing,
     lastRouteAction,
     // actions
@@ -1989,7 +2314,10 @@ export function useAgentChat(options: AgentChatOptions = {}) {
     applySoundDraft,
     discardSoundDraft,
     previewSoundDraft,
+    selectPreviewSide,
     clearDraftPreview,
+    answerClarification,
+    refreshEditHistory,
   };
 }
 

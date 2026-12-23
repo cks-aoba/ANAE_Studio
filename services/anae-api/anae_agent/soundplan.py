@@ -111,7 +111,9 @@ _PROJECT_KEYS = {"sessionId", "graphId", "fileName"}
 _MODEL_KEYS = {"model", "provider", "route", "latencyMs", "usage",
                # M3-04a: providers mark deterministic mock numbers, and the plan
                # keeps that flag so no UI can present them as a real bill.
-               "synthetic"}
+               "synthetic",
+               # M3-05a: the effective generation parameters of this call.
+               "params"}
 _USAGE_KEYS = {"inputTokens", "outputTokens", "totalTokens", "reasoningTokens"}
 _INTENT_KEYS = {
     "summary", "requestText", "designType", "durationSeconds", "sources",
@@ -507,7 +509,7 @@ def _node_entries(report: _Report, value: Any, path: str, *,
 
 def validate_plan(raw: Any, *, catalog: Sequence[Mapping[str, Any]],
                   graph: Optional[Mapping[str, Any]] = None,
-                  allow_locked: bool = False) -> Dict[str, Any]:
+                  allow_locked: bool = False, _preflight: bool = False) -> Dict[str, Any]:
     """Validate a model-authored plan body and return its canonical form.
 
     Raises :class:`SoundPlanError` when anything is wrong. The returned plan is
@@ -1245,11 +1247,19 @@ def validate_plan(raw: Any, *, catalog: Sequence[Mapping[str, Any]],
     for node in _all_nodes(layers, shared_nodes):
         node_modules[str(node["nodeId"])] = index.get(
             f"{node['moduleId']}@{node['moduleVersion']}") or {}
+    occupied = set()
     for connection in connections:
         _check_endpoint(report, connection["from"], "$.connections.from",
                         known_nodes, node_modules, "outputs")
-        _check_endpoint(report, connection["to"], "$.connections.to",
-                        known_nodes, node_modules, "inputs")
+        target = connection["to"]
+        key = (target["nodeId"], target["portId"])
+        module = node_modules.get(key[0]) or {}
+        if not (_preflight and module.get("id") == "anae.noise-burst" and key[1] == "trigger"):
+            _check_endpoint(report, target, "$.connections.to", known_nodes, node_modules, "inputs")
+        if not _preflight and key in occupied:
+            report.error("$.connections", f"{key[0]}.{key[1]} 已有输入。",
+                         "每个输入只能接一条线，多路音频先经 mixer 的不同输入汇合。")
+        occupied.add(key)
     if canonical.get("output") is not None:
         _check_endpoint(report, canonical["output"], "$.output", known_nodes,
                         node_modules, "outputs")
@@ -1268,6 +1278,21 @@ def validate_plan(raw: Any, *, catalog: Sequence[Mapping[str, Any]],
 
     # -- locks ----------------------------------------------------------
     if graph is not None and not allow_locked:
+        existing_nodes = {
+            str(node.get("id")) for node in graph.get("nodes") or []
+            if isinstance(node, Mapping) and node.get("id") is not None}
+        conflicts = sorted((node_ids | shared_ids) & existing_nodes)
+        if conflicts:
+            # M3-05b: a creation plan may only declare *new* nodes. Re-using an
+            # existing id makes the projection emit node.add for an id that is
+            # already in the project; generation would fail with a confusing
+            # DRAFT_REPAIR_BUDGET_EXHAUSTED instead of a repairable plan error.
+            report.error(
+                "$.layers.nodes",
+                f"计划声明的节点 id 已存在于当前工程：{', '.join(conflicts)}。",
+                "计划中的 nodes/sharedNodes 只能声明新增节点；复用或修改已有节点请勿再次 "
+                "node.add，改用对应的现有节点，或为新增节点换一个唯一 id。",
+                code="PLAN_NODE_ID_CONFLICT")
         locked_nodes = {str(node.get("id")) for node in graph.get("nodes") or []
                         if isinstance(node, Mapping) and node.get("locked") is True}
         locked_layers = {str(layer.get("id")) for layer in graph.get("layers") or []
@@ -1359,7 +1384,7 @@ def _check_endpoint(report: _Report, endpoint: Mapping[str, Any], path: str,
         return
     module = node_modules.get(node_id) or {}
     available = _ports(module, direction)
-    if available and endpoint["portId"] not in available:
+    if module and endpoint["portId"] not in available:
         report.error(f"{path}.portId",
                      f"节点 {node_id} 没有 {direction} 端口 "
                      f"{endpoint['portId']}。",
@@ -1414,6 +1439,8 @@ def bind_host_identity(plan: Mapping[str, Any], *, identity: Mapping[str, Any],
         "latencyMs": None if model is None else model.get("latencyMs"),
         "usage": _canonical_usage(None if model is None else model.get("usage")),
         "synthetic": None if model is None else model.get("synthetic"),
+        # M3-05a: effective generation parameters of this call (additive).
+        "params": None if model is None else model.get("params"),
     }
     bound.setdefault("support", {})
     bound.setdefault("diagnostics", [])

@@ -96,6 +96,20 @@ class HostRevalidationTest(unittest.TestCase):
 
         service.sandbox.run_task = run_task  # type: ignore[union-attr]
 
+    def test_failed_runner_does_not_get_host_success(self) -> None:
+        service = self.make_service()
+        try:
+            parsed = self.honest_child_result(service)
+            parsed["status"] = "failed"
+            self.fake_child(service, parsed)
+            outcome = service.run_build(base_document=self.document,
+                                        base_revision=self.revision, operations=OPERATIONS)
+            self.assertFalse(outcome.ok)
+            self.assertFalse(outcome.host_verified)
+            self.assertIsNone(outcome.graph)
+        finally:
+            service.close()
+
     def test_tampered_graph_is_rejected_by_host_rebuild(self) -> None:
         service = self.make_service()
         try:

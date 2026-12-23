@@ -78,6 +78,15 @@
         "$ref": "#/$defs/planRecord"
       }
     }
+    ,
+    "edits": {
+      "type": "array",
+      "maxItems": 50,
+      "description": "M3-05 加性字段：多轮局部编辑记录（意图、编辑计划、基准/应用修订、范围与保留约束核对结果）。旧文件没有该字段仍然可读；草稿的操作与执行证据仍在 drafts[] 中，通过 draftId 关联。",
+      "items": {
+        "$ref": "#/$defs/editRecord"
+      }
+    }
   },
   "$defs": {
     "utcTimestamp": {
@@ -582,6 +591,24 @@
               "type": "null"
             }
           ]
+        },
+        "mode": {
+          "enum": [
+            "create",
+            "edit"
+          ],
+          "description": "M3-05 加性字段：create 为从零创作，edit 为在现有工程上的局部编辑。旧草稿没有该字段，按 create 读取。"
+        },
+        "editId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "M3-05 加性字段：指向 edits[] 中的编辑记录；旧草稿为 null/缺省。"
         }
       }
     },
@@ -640,7 +667,9 @@
             "parameter.set",
             "envelope.set",
             "timeline.add",
-            "output.set"
+            "output.set",
+            "node.remove",
+            "connection.remove"
           ]
         },
         "node": {
@@ -648,6 +677,9 @@
         },
         "connection": {
           "type": "object"
+        },
+        "connectionId": {
+          "type": "string"
         },
         "nodeId": {
           "type": "string"
@@ -746,6 +778,149 @@
               "type": "null"
             }
           ]
+        }
+      }
+    },
+    "editRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "一条多轮局部编辑记录（M3-05）。editPlan 正文遵循版本化 SoundEditPlan 契约（urn:anae:contract:sound-edit-plan:v1）；scopeCheck 是宿主对真实候选工程的授权范围与保留约束核对结果（含语义差异）。它不复制草稿操作与执行证据：通过 draftId 关联 drafts[]。",
+      "required": [
+        "editId",
+        "editPlan",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "editId": {
+          "$ref": "#/$defs/identifier"
+        },
+        "conversationId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "draftId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "validated",
+            "applied",
+            "discarded",
+            "expired",
+            "rejected",
+            "cancelled"
+          ]
+        },
+        "createdAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "baseGraphRevision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "appliedRevision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "appliedAt": {
+          "$ref": "#/$defs/nullableUtcTimestamp"
+        },
+        "instruction": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4000
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 400
+        },
+        "editType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 32
+        },
+        "planId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "本轮编辑所依据的已应用 SoundPlan；没有历史计划时为 null。"
+        },
+        "editPlan": {
+          "$ref": "urn:anae:contract:sound-edit-plan:v1"
+        },
+        "scopeCheck": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "宿主对候选工程的真实核对结果：passed、violations、preserve、sharedImpact、summary 与语义差异 diff。"
+        },
+        "model": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "本轮编辑规划调用的模型事实（model/provider/route/latencyMs/usage/synthetic）。"
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "usage": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "latencyMs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
         }
       }
     }

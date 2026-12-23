@@ -22,6 +22,36 @@ SoundGraph 仍然是可执行声音程序的公共表示，SoundPlan 只是绑�
 | `schemaVersion` | 计划**格式**版本，只有破坏性形状变化才升 | 契约 |
 | `planRevision` | 某一份计划内容的**修订**号（同一 `planId` 的第几次写入） | 宿主 |
 
+## M3-05b · 模型字段表、范围摘要与一次计划修复
+
+真实模型验证发现：只描述设计目标不足以让模型写出宿主可接受的 `SoundPlan`；
+模型会自造 `id`/`type`/`params`/`amplitudeEnvelope` 等字段，或写出目录范围外的
+参数（例如 `anae.modal-resonator.frequency` > 2000 Hz）。计划提示词现已包含：
+
+- `SoundPlan 最小字段表`（与 `soundplan.py` 的允许键集合一致，列出宿主会拒绝的
+  常见自造字段）与一个合法形状示例；`schemaVersion` 仍由宿主默认/校验。
+- 数值与枚举约束（pitch 范围非负、`amplitude.envelope` 枚举、assumptions 值为
+  字符串、无音高层可省略 `pitch` 等）。
+- 由**真实模块目录**动态生成的 `目录参数范围摘要`（不是固定配方）。
+- 生成提示词另附当前工程真实 layer id 与**既有节点 id**，明确逻辑声层不是
+  SoundGraph layer，`node.add.layerId` 只能取工程 layer（通常为 `main`），且禁止对
+  既有节点 id（如 `sine-1`）再次 `node.add`。
+- 计划中的 `nodes`/`sharedNodes` 只能声明**新增**节点；与当前工程已有节点 id 冲突会报
+  可修复的 `PLAN_NODE_ID_CONFLICT`，避免问题拖到生成阶段耗尽修复预算。
+- `layers[].relations[].layerId` 只能引用本计划 `layers` 中声明的其他逻辑声层；不能引用
+  自己，也不能引用 `sharedNodes`/`nodes` 的 id（如 `mix`）。
+
+解析失败使用独立错误码：`PLAN_EMPTY_CONTENT`、`PLAN_JSON_MISSING`、
+`PLAN_JSON_INVALID`、`PLAN_NOT_OBJECT`、`PLAN_WRONG_KIND`；宿主校验失败仍为
+`PLAN_INVALID` 并带字段路径诊断。计划阶段最多调用 **2 次**：首轮失败后发
+`plan.repair.started`，把上一轮正文与宿主诊断交给 `plan-repair` 阶段（思考关闭、
+JSON 模式、6000 tokens）；修复后仍须完整解析与校验，通过则发 `plan.repaired`
+并继续，失败则 `plan.failed` + `draft.failed`，不写工程。
+
+`model.params` 在既有字段外增加 `thinking`、`thinkingSource`、`timeoutMs`、
+`timeoutSource`、`jsonMode`；`maxTokensSource` 新增 `default-thinking`（仅在用户
+显式开启思考、宿主自动放大预算时出现）。这些字段均为加性字段。
+
 ## 1. 身份与状态（宿主决定，模型不得伪造）
 
 模型输出里出现下列字段一律被丢弃，由宿主重建：
@@ -45,7 +75,7 @@ SoundGraph 仍然是可执行声音程序的公共表示，SoundPlan 只是绑�
 | `draftId` | string \| null | 由该计划生成的草稿 |
 | `appliedRevision` / `appliedAt` | int \| null / ISO \| null | 应用后的工程修订与时间 |
 | `status` | `validated` \| `applied` \| `discarded` \| `expired` | 计划生命周期 |
-| `model` | `{model, provider, route, latencyMs, usage, synthetic}` | 真实调用信息，`null` 表示未报告 |
+| `model` | `{model, provider, route, latencyMs, usage, synthetic, params?}` | 真实调用信息，`null` 表示未报告；`params`（M3-05a 加性可选）记录本次调用实际使用的生成参数：`{stage, maxTokens, temperature, topP, maxTokensSource, temperatureSource, topPSource, clamped}`，来源优先级为「服务端安全上限 > 用户 profile 设置（越界钳制并记入 `clamped`）> 任务默认值」 |
 
 `model.usage` 用 camelCase 计数（`inputTokens`/`outputTokens`/`totalTokens`/`reasoningTokens`），
 `null` 表示该 provider 没有报告。M3-04 曾把 Provider 适配器的原始形状
@@ -370,3 +400,31 @@ SoundGraph 仍然是可执行声音程序的公共表示，SoundPlan 只是绑�
 - Schema：[sound-plan.v1.schema.json](sound-plan.v1.schema.json)
 - 类型：[packages/anae-api-client/src/sound-plan.ts](../../packages/anae-api-client/src/sound-plan.ts)
 - 决策：[ADR 0013](../adr/0013-sound-plan-driven-authoring.md)
+
+## M3-05 之后：原计划与局部编辑的关系
+
+- SoundPlan 仍是"一次创作的设计提案"，应用后正文与 `appliedRevision` 保持不可变；
+- 局部修改由 [SoundEditPlan](sound-edit-plan.md) 表达，不重新生成 SoundPlan；
+- 每次编辑成功后，宿主把原计划的映射按**编辑后的候选图**重新核对，写入编辑记录的
+  `editPlan.planMapping` 与草稿 `mapping`；`plan.mapping` 事件带 `editId` 与
+  `evaluatedFor: "edit-candidate"`，`plan.partial` 如实说明原计划与当前图的差异；
+- 若用户手工改过工程，编辑上下文中的计划标 `stale: true`，目标定位以当前真实图为准；
+- `GET /agent/plans` 仍返回原计划（映射为当前图）；完整修改历程在 `GET /agent/edits` 与历史
+  `edits[]` 中。映射只证明结构对应，不证明听感；`targets.parameters` 在参数被包络自动化时
+  只改静态值可能不改变听感，宿主会给出 `EDIT_PARAMETER_UNDER_ENVELOPE` 非阻断提示。
+
+### Studio local recording hints (private planner extension)
+
+When the host enables a trusted v2 library via ANAE_SAMPLE_LIBRARY, the asynchronous creation planner may include sampleTarget on at most four layer nodes of type anae.sample-player. Example for a node alongside parameters and envelopes
+
+    "sampleTarget": {"attack":0.8,"brightness":0.2,"motion":0.4,"flatness":0.7,"speed":0.8}
+
+Attack, brightness, motion and optional flatness are finite numbers in [0,1]. Speed is in [0.5,1.5] and changes pitch and duration together. No extra keys, paths, URLs, or asset references are accepted in the target. The host consumes the hint before public v1 validation. It projects the validated plan to graph operations and verifies the isolated build. The host then resolves distinct recordings, verifies PCM hashes and freezes WAV assets for preview and confirmation. Confirmation commits graph.apply, asset.put and metadata.set in one revision-checked SDK transaction. The embedded asset name encodes the source SHA-256 prefix, start frame, frame count and speed. The local index retains provenance. Draft operations alone describe only the graph. Public SoundPlan v1 and HTTP types remain unchanged. Recorded audio remains excluded from cloud review.
+
+The brightness target describes high-band energy at the requested speed. New local v2 indexes include an optional eleven-point brightness_curve sampled at 0.5–1.5x. The host interpolates this estimate before joint source assignment. Existing indexes without the curve retain original-speed scoring until rebuilt.
+
+### Local recording comparison
+
+For asynchronous creation, the host compares up to three mixes using the same validated graph and different embedded clips. Alternatives replace one recording at a time. A plan longer than the 10 s analysis range retains the initial selection. Candidate measurements never leave the host. Only the selected bundle is retained for preview and confirmation. No public fields or extra model calls are required.
+
+Selection rejects missing renders, digital silence and full-scale samples within the measured range. Relative activity windows and active timeline stages of the first viable mix guard against loss. The host compares optional peakDbfs and attackMs with the rendered peak and a rise-time proxy (first crossings of 10% and 70.8% of global absolute peak). These are heuristics, not semantic or perceptual evaluation. If neither target is supplied, selection stops at the first viable mix.

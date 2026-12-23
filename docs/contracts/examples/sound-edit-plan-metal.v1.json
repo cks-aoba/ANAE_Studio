@@ -1,0 +1,99 @@
+{
+  "schemaVersion": "1.0",
+  "editId": "edit-0123456789abcdef",
+  "editRevision": 1,
+  "createdAt": "2026-12-14T10:00:00Z",
+  "status": "validated",
+  "project": {
+    "sessionId": "session-01",
+    "graphId": "metal-graph",
+    "fileName": "metal.soundgraph"
+  },
+  "conversationId": "conv-01",
+  "requestId": "req-0123456789abcdef",
+  "taskId": "draft-task-0123456789abcdef",
+  "runId": null,
+  "baseGraphRevision": 2,
+  "baseDefinitionRevision": 1,
+  "draftId": "draft-0123456789abcdef",
+  "appliedRevision": null,
+  "appliedAt": null,
+  "appliedPlanId": "plan-0123456789abcdef",
+  "model": {
+    "model": "fake-chat",
+    "provider": "fake-local",
+    "route": "edit-plan",
+    "latencyMs": 320,
+    "usage": {
+      "inputTokens": 1200,
+      "outputTokens": 180,
+      "totalTokens": 1380
+    },
+    "synthetic": true
+  },
+  "intent": {
+    "summary": "延长高频金属共鸣的衰减，保留撞击瞬态",
+    "editType": "parameter",
+    "requestText": "保留原来的撞击瞬态，只把高频金属共鸣的衰减时间延长。"
+  },
+  "clarification": null,
+  "targets": {
+    "layers": [],
+    "nodes": [],
+    "parameters": [
+      {
+        "nodeId": "metal-high",
+        "parameterId": "decay",
+        "change": "higher",
+        "expectedValue": 0.6,
+        "reason": "让高频金属余振拖得更长"
+      }
+    ],
+    "envelopes": [],
+    "newNodes": [],
+    "removeNodes": [],
+    "newConnections": [],
+    "removeConnections": [],
+    "output": null
+  },
+  "preserve": {
+    "layers": [
+      {
+        "layerId": "impact-transient",
+        "nodeIds": ["impact-burst"],
+        "reason": "保留撞击瞬态"
+      },
+      {
+        "layerId": "metal-low",
+        "nodeIds": ["metal-low"],
+        "reason": "低频层保持不变"
+      }
+    ],
+    "nodes": [],
+    "parameters": [],
+    "connections": []
+  },
+  "sharedImpact": [],
+  "expectedChanges": [
+    {
+      "target": "metal-high.decay",
+      "before": 0.18,
+      "after": 0.6,
+      "reason": "高频模态衰减延长"
+    }
+  ],
+  "constraints": {
+    "hard": ["保留原来的撞击瞬态"],
+    "soft": []
+  },
+  "assumptions": [
+    {
+      "field": "targetLayer",
+      "value": "metal-high",
+      "reason": "用户说的是高频金属共鸣"
+    }
+  ],
+  "diagnostics": [],
+  "scopeCheck": null,
+  "planMapping": null
+}

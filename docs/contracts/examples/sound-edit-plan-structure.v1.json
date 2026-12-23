@@ -1,0 +1,144 @@
+{
+  "schemaVersion": "1.0",
+  "editId": "edit-abcdef0123456789",
+  "editRevision": 1,
+  "createdAt": "2026-12-14T10:05:00Z",
+  "status": "validated",
+  "project": {
+    "sessionId": "session-01",
+    "graphId": "metal-graph",
+    "fileName": "metal.soundgraph"
+  },
+  "conversationId": "conv-01",
+  "requestId": "req-abcdef0123456789",
+  "taskId": "draft-task-abcdef0123456789",
+  "runId": null,
+  "baseGraphRevision": 3,
+  "baseDefinitionRevision": 1,
+  "draftId": "draft-abcdef0123456789",
+  "appliedRevision": null,
+  "appliedAt": null,
+  "appliedPlanId": "plan-0123456789abcdef",
+  "model": {
+    "model": "fake-chat",
+    "provider": "fake-local",
+    "route": "edit-plan",
+    "latencyMs": 410,
+    "usage": {
+      "inputTokens": 1500,
+      "outputTokens": 240,
+      "totalTokens": 1740
+    },
+    "synthetic": true
+  },
+  "intent": {
+    "summary": "增加一层轻微的低频机械共振，保留已有金属声",
+    "editType": "structure",
+    "requestText": "再加一点低频机械震动，让撞击更有重量。"
+  },
+  "clarification": null,
+  "targets": {
+    "layers": [],
+    "nodes": [],
+    "parameters": [
+      {
+        "nodeId": "metal-mix",
+        "parameterId": "inputs",
+        "change": "higher",
+        "expectedValue": 3,
+        "reason": "为新层启用第三个混音输入"
+      }
+    ],
+    "envelopes": [],
+    "newNodes": [
+      {
+        "nodeId": "mech-low",
+        "moduleId": "anae.modal-resonator",
+        "moduleVersion": "0.1.0",
+        "layerId": "main",
+        "purpose": "低频机械共振层"
+      }
+    ],
+    "removeNodes": [],
+    "newConnections": [
+      {
+        "connectionId": "wire-burst-mech",
+        "from": {
+          "nodeId": "impact-burst",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "mech-low",
+          "portId": "audioIn"
+        },
+        "reason": "用撞击瞬态激励低频机械共振"
+      },
+      {
+        "connectionId": "wire-mech-mix",
+        "from": {
+          "nodeId": "mech-low",
+          "portId": "audioOut"
+        },
+        "to": {
+          "nodeId": "metal-mix",
+          "portId": "in3"
+        },
+        "reason": "把低频共振并入共享混音"
+      }
+    ],
+    "removeConnections": [],
+    "output": null
+  },
+  "preserve": {
+    "layers": [
+      {
+        "layerId": "impact-transient",
+        "nodeIds": ["impact-burst"],
+        "reason": "保留撞击瞬态"
+      },
+      {
+        "layerId": "metal-low",
+        "nodeIds": ["metal-low"],
+        "reason": "保留低频金属"
+      },
+      {
+        "layerId": "metal-high",
+        "nodeIds": ["metal-high"],
+        "reason": "保留高频金属"
+      }
+    ],
+    "nodes": [],
+    "parameters": [],
+    "connections": []
+  },
+  "sharedImpact": [
+    {
+      "nodeId": "metal-mix",
+      "effect": "additive",
+      "affectsLayerIds": ["impact-transient", "metal-low", "metal-high"],
+      "reason": "只增加一个混音输入，不改变已有输入的增益与路由"
+    }
+  ],
+  "expectedChanges": [
+    {
+      "target": "metal-mix.inputs",
+      "before": 2,
+      "after": 3,
+      "reason": "启用第三输入"
+    },
+    {
+      "target": "mech-low",
+      "before": null,
+      "after": "anae.modal-resonator@0.1.0",
+      "reason": "新增低频机械共振节点"
+    }
+  ],
+  "constraints": {
+    "hard": ["保留之前所有金属声音"],
+    "soft": ["轻微，不要盖过原来的撞击"]
+  },
+  "assumptions": [],
+  "diagnostics": [],
+  "scopeCheck": null,
+  "planMapping": null
+}

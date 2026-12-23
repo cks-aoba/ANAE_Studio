@@ -115,6 +115,9 @@ class SchemaFileTests(unittest.TestCase):
         # same reason: every history saved before M3-04 has no plans at all, and
         # the Studio sends the array only when this project produced a plan.
         optional = optional | {"plans"}
+        # M3-05 adds iterative-edit records (`edits`). Optional for the same
+        # reason: histories saved before M3-05 have none.
+        optional = optional | {"edits"}
         self.assertEqual(set(schema["required"]), required)
         self.assertEqual(set(schema["properties"]), required | optional)
         self.assertEqual(schema["properties"]["revision"]["minimum"], 0)
