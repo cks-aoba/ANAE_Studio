@@ -10,7 +10,7 @@ import re
 import sys
 import wave
 
-from .sample_search import Slice, assign
+from .sample_search import Slice, assign, alternatives
 from .soundplan import SoundPlanError
 from .programming import ProgrammingError
 
@@ -90,7 +90,34 @@ def excerpt(root, source, clip, speed):
     return out.getvalue(), hz, len(x)/hz
 
 
-def resolve(root, requests):
+def _bundle(root, data, requests, selected, cache):
+    assets, bindings = [], {}
+    for (node, target), clip in zip(requests.items(), selected):
+        cache_key = (clip.source, clip.start, clip.length, target[-1])
+        if cache_key in cache:
+            asset, binding = cache[cache_key]
+            assets.append(asset)
+            bindings[node] = binding
+            continue
+        source = data["sources"][clip.source]
+        wav, rate, duration = excerpt(root, source, clip, target[-1])
+        key = hashlib.sha256(wav).hexdigest()
+        name = f"{source['sha256'][:12]}-{clip.start}-{clip.length}-{target[-1]:g}x.wav"
+        assets.append({"type": "asset.put", "asset": {
+            "assetId": key, "name": name, "mimeType": "audio/wav",
+            "bytes": base64.b64encode(wav).decode("ascii")}})
+        bindings[node] = dict(assetId=key, name=name, channels=1,
+                              sampleRate=rate, durationSeconds=duration)
+        cache[cache_key] = assets[-1], bindings[node]
+    return assets, bindings
+
+
+_LIBRARY_ERRORS = (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError)
+
+
+def candidates(root, requests):
+    """Yield the original selection first, then at most two local substitutions."""
+    from itertools import islice
     try:
         index = root / "index.json"
         if index.stat().st_size > 32*1024**2:
@@ -98,24 +125,33 @@ def resolve(root, requests):
         data = json.loads(index.read_text(encoding="utf8"))
         if data["version"] != 2:
             raise ValueError
-        selected = assign((Slice(**s) for s in data["windows"]),
-                          [v[:-1] for v in requests.values()], speeds=[v[-1] for v in requests.values()])
+        pool = [Slice(**s) for s in data["windows"]]
+        targets = [v[:-1] for v in requests.values()]
+        speeds = [v[-1] for v in requests.values()]
+        selected = assign(pool, targets, speeds=speeds)
         if not selected:
             raise ValueError
-        assets, bindings = [], {}
-        for (node, target), clip in zip(requests.items(), selected):
-            source = data["sources"][clip.source]
-            wav, rate, duration = excerpt(root, source, clip, target[-1])
-            key = hashlib.sha256(wav).hexdigest()
-            name = f"{source['sha256'][:12]}-{clip.start}-{clip.length}-{target[-1]:g}x.wav"
-            assets.append({"type": "asset.put", "asset": {
-                "assetId": key, "name": name, "mimeType": "audio/wav",
-                "bytes": base64.b64encode(wav).decode("ascii")}})
-            bindings[node] = dict(assetId=key, name=name, channels=1,
-                                  sampleRate=rate, durationSeconds=duration)
-        return assets, bindings
-    except (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError):
+    except _LIBRARY_ERRORS:
         raise ProgrammingError("DRAFT_FAILED", "本地音库损坏或可用录音不足，请重建音库或使用合成。") from None
+
+    cache = {}
+    yield _try_bundle(root, data, requests, selected, cache), 0.
+    for clips, extra in islice(alternatives(pool, selected, targets, speeds), 2):
+        yield _try_bundle(root, data, requests, clips, cache), extra
+
+
+def _try_bundle(root, data, requests, clips, cache):
+    try:
+        return _bundle(root, data, requests, clips, cache)
+    except _LIBRARY_ERRORS:
+        return None
+
+
+def resolve(root, requests):
+    for bundle, _ in candidates(root, requests):
+        if bundle:
+            return bundle
+    raise ProgrammingError("DRAFT_FAILED", "未找到完整可用的采样组合。")
 
 
 def commit(session, operations, bundle, **kwargs):

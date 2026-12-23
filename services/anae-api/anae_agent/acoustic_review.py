@@ -90,7 +90,13 @@ def measure(wav):
     bursts = sum(v > limit and (i == 0 or levels[i-1] <= limit)
                  for i, v in enumerate(levels))
     peak = max(map(abs, pcm))
-    return pcm, dict(seconds=frames/RATE, energy=energy, peak=peak,
+    # Time from -20 dB to -3 dB on the first rise, excluding leading silence.
+    rise = None
+    if peak:
+        first = next(i for i, x in enumerate(pcm) if abs(x) >= peak*.1)
+        high = next(i for i, x in enumerate(pcm) if abs(x) >= peak*.708)
+        rise = (high-first)*1000/RATE
+    return pcm, dict(seconds=frames/RATE, energy=energy, peak=peak, rise_ms=rise,
                      rms_db=_db(math.sqrt(energy/frames)/32768),
                      peak_db=_db(peak/32768), bursts=bursts,
                      windows=[(a/RATE, b/RATE) for a, b in windows],

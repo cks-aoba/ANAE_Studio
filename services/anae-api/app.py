@@ -175,7 +175,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
     from anae_agent.service import AgentService
     from anae_agent import history as project_history
     from anae_agent import execution as execution_module
-    from anae_agent import recordings
+    from anae_agent import recordings, sample_audition
     from anae_agent import programming as sdk_programming
     from anae_agent import acoustic_review, plan_preflight
     from anae_agent import planning as sound_planning
@@ -3127,18 +3127,9 @@ def create_app(*, module_catalog_path: Optional[str] = None,
         if targets:
             emit("validation.started", {"stage": "validation", "attempt": attempt,
                                         "label": "按听觉特征检索并绑定本地录音"})
-            bundle = recordings.resolve(plan_stage["library"], targets)
-            candidate = sdk.create_session(document)
-            if not candidate.get("ok"):
-                raise sdk_programming.ProgrammingError("DRAFT_FAILED", "无法创建采样草稿。")
-            temp = candidate["value"]
-            try:
-                applied = recordings.commit(temp, operations, bundle)
-                if not applied.get("ok") or temp.read_graph() != last_outcome.graph:
-                    raise sdk_programming.ProgrammingError("DRAFT_FAILED", "采样绑定未通过工程复核。")
-                last_outcome.document = temp.read_document()
-            finally:
-                sdk.close_session(temp.session_id)
+            bundle, last_outcome.document, selection_note = sample_audition.select(
+                sdk, document, operations, last_outcome.graph, plan,
+                plan_stage["library"], targets, cancel_event)
         compare_calls = 0
         comparison_note = ""
         provider_ref = body.get("_providerRef") or {}
@@ -3313,7 +3304,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
             if not review or not review["energy"]:
                 raise sdk_programming.ProgrammingError("DRAFT_FAILED", "采样草稿未能渲染出有效声音，请检查声层和触发时间。")
             summary = (f"已从本地音库选取 {len(targets)} 段录音，确认后随工程保存。"
-                       "本次仅做本地测量，未向模型发送音频。")
+                       f"{selection_note}未向模型发送音频。")
         evidence = acoustic_review.describe(review)
         if bundle and review["differences"]:
             evidence += "。混音支路静音差分（相对全混音 RMS，dB）" + str(review["differences"])

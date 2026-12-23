@@ -104,3 +104,29 @@ def assign(slices, targets, *, speeds=None):
                     updated[i] = clip
                     states[new] = total, updated
     return states.get((1 << len(targets))-1, (None, None))[1]
+
+
+def alternatives(pool, selected, targets, speeds):
+    """Change one role at a time. Do not count adjacent windows as new sources."""
+    used = {clip.source for clip in selected}
+    choices = []
+    for i, (original, target, speed) in enumerate(zip(selected, targets, speeds)):
+        best = {}
+        for clip in pool:
+            if clip.source in used:
+                continue
+            cost = clip.distance(target, speed)
+            if clip.source not in best or cost < best[clip.source][0]:
+                best[clip.source] = cost, clip
+        for cost, clip in best.values():
+            extra = cost - original.distance(target, speed)
+            # Keep alternatives close to the original acoustic brief.
+            if extra <= .04:
+                choices.append((extra, i, clip))
+    replaced = set()
+    for extra, i, clip in sorted(choices, key=lambda item: item[:2]):
+        if clip.source in used or (i in replaced and len(selected) > 1):
+            continue
+        used.add(clip.source)
+        replaced.add(i)
+        yield selected[:i] + [clip] + selected[i+1:], extra
