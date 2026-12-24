@@ -51,6 +51,17 @@ class MixSelection(unittest.TestCase):
         self.assertEqual(chosen, "b")
         self.assertIn("-14", note)
 
+    def test_one_continuous_window_cannot_replace_two_bursts(self):
+        # Even an otherwise ideal mix must preserve the gap.
+        merged = reading(-6, 2, windows=[(0, .8)])
+        self.assertEqual(self.run_mixes([reading(), merged], bundles=("a", "b"))[0], "a")
+
+    def test_ordered_matching_allows_extra_windows_and_jitter(self):
+        shifted = reading(windows=[(.01, .19), (.3, .4), (.62, .83)])
+        self.assertFalse(audition._lost_activity(reading(), shifted))
+        touching = reading(windows=[(.2, .3), (.6, .8)])
+        self.assertTrue(audition._lost_activity(reading(), touching))
+
     def test_missing_action_or_clipping_never_wins(self):
         winner, _, _ = self.run_mixes([reading(), reading(-6,2,windows=[(0,.2)]),
                                        reading(-6,2,full_scale=True)])

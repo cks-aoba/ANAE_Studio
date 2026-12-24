@@ -20,8 +20,19 @@ def _lost_activity(before, after):
     # Windows are evidence of activity, not a semantic action count.
     if acoustic_review.loses_stage(before, after):
         return True
-    return any(not any(a < end and b > start for a, b in after["windows"])
-               for start, end in before["windows"])
+    # Both lists are chronological and disjoint. Consume each match once
+    # so one sustained sound cannot stand in for multiple separated bursts.
+    remaining = iter(after["windows"])
+    for start, end in before["windows"]:
+        for a, b in remaining:
+            if b <= start:
+                continue
+            if a >= end:
+                return True
+            break
+        else:
+            return True
+    return False
 
 
 def select(sdk, document, operations, graph, plan, library, targets, cancel):

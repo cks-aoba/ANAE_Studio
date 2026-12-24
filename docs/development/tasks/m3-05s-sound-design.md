@@ -70,3 +70,8 @@ M3-05S 分段听评。Agent、API 和测试范围内，补齐渲染分段测量�
 - 比较代价包括有目标时的峰值误差（每 6 dB 一分）、上升时间加 5 ms 后的比值取绝对 log2、检索距离增量乘 10。改善超过 0.1 才替换。上升时间由全段峰值 10% 到 70.8% 的首次穿越估计，多动作会影响读数。仍需盲听验证。
 - 运行 .venv/Scripts/python -B -X utf8 -m unittest discover -s tests/组名，sound-plan 191、iterative-edit 109、programming 25、project-history 67、agent-provider 84，合计 476 项通过。另设 ANAE_TEST_LIBRARY 为本机 studio-library，重跑采样重开和过期草稿两项通过。
 - 本机 work/m3-05s/check_selection.py 用模拟模型驱动 Studio 输入、试听、应用和保存。纯合成不选材，纯采样比较三份后保留原选材。混合工程使用 tests/sound-plan/test_planning_pipeline.py 的 recording_plan 和真实库，换源后上升时间从 51.2 ms 降至 8.0 ms，接近目标 2 ms，峰值从 -14.6 变为 -17.9 dBFS，偏离目标 -6 dBFS。对照工程位于本机 wire-recovery/selection-before.soundgraph 和 selection-after.soundgraph，重开后的 HTTP 预览与对应 SDK 输出逐字节一致。未上传素材或调用付费模型。
+
+## 换源保留活动间隔
+在 sample_audition.py 与 tests/sound-plan 中复用本地测量窗口，要求原有活动段逐一匹配。验证合并、边界相接、轻微偏移和新增片段。
+
+2026-12-24 · M3-05S。采样换源按时间顺序逐一匹配活动段，避免同一段持续声音重复匹配多个分离动作。新增回归先复现误选，修复后 unittest discover -s tests/sound-plan 共 193 项通过。仅保护测得的活动间隔，不推断语义动作。
