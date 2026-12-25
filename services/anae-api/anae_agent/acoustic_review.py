@@ -142,6 +142,25 @@ def loses_stage(before, after):
     return False
 
 
+def loses_activity(before, after):
+    # Windows are evidence of activity, not a semantic action count.
+    if loses_stage(before, after):
+        return True
+    # Both lists are chronological and disjoint. Consume each match once
+    # so one sustained sound cannot stand in for multiple separated bursts.
+    remaining = iter(after["windows"])
+    for start, end in before["windows"]:
+        for a, b in remaining:
+            if b <= start:
+                continue
+            if a >= end:
+                return True
+            break
+        else:
+            return True
+    return False
+
+
 def duration(plan):
     plan = plan or {}
     intent = plan.get("intent") or {}

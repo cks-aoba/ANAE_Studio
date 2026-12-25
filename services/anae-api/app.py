@@ -3181,7 +3181,7 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                         measured = acoustic_review.review(sdk, second.document, plan, cancel_event,
                                                           preview=after)
                         if (not measured or not measured["peak"] or measured["full_scale"]
-                                or acoustic_review.loses_stage(initial_audio, measured)):
+                                or acoustic_review.loses_activity(initial_audio, measured)):
                             raise ValueError("Unsafe or missing preview")
                         verdict = listen_call("正在比较初稿与修订版", lambda: omni.judge(
                             agent, profile_id, instruction, clips[0], after[0], cancel_event,

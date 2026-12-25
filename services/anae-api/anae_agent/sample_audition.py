@@ -16,25 +16,6 @@ def _cost(info, goals):
     return loss
 
 
-def _lost_activity(before, after):
-    # Windows are evidence of activity, not a semantic action count.
-    if acoustic_review.loses_stage(before, after):
-        return True
-    # Both lists are chronological and disjoint. Consume each match once
-    # so one sustained sound cannot stand in for multiple separated bursts.
-    remaining = iter(after["windows"])
-    for start, end in before["windows"]:
-        for a, b in remaining:
-            if b <= start:
-                continue
-            if a >= end:
-                return True
-            break
-        else:
-            return True
-    return False
-
-
 def select(sdk, document, operations, graph, plan, library, targets, cancel):
     goals = plan.get("targets") or {}
     deadline = time.monotonic() + 6
@@ -73,7 +54,7 @@ def select(sdk, document, operations, graph, plan, library, targets, cancel):
             continue
         if baseline is None:
             baseline = info
-        elif _lost_activity(baseline, info):
+        elif acoustic_review.loses_activity(baseline, info):
             continue
         cost = _cost(info, goals) + 10*extra
         if winner is None or cost + .1 < winner[0]:

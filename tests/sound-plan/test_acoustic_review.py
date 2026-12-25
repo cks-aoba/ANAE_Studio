@@ -80,6 +80,23 @@ class ReviewTests(unittest.TestCase):
                                  for key in ["in1", "in2"]]}
         self.assertEqual(list(review._branches(graph)), [("res","in1"), ("res","in2")])
 
+    def test_separate_bursts_in_one_stage(self):
+        from anae_agent.phase_review import stages
+
+        def measured(samples):
+            pcm, info = review.measure(audio(samples))
+            info["phases"] = stages(pcm, None)
+            return info
+
+        hit = [500, -500]*2400
+        gap = [0]*9600
+        original = measured(hit + gap + hit)
+        merged = measured(hit*4)
+        self.assertFalse(review.loses_stage(original, merged))
+        self.assertTrue(review.loses_activity(original, merged))
+        self.assertTrue(review.loses_activity(original, measured(hit + gap + [0]*4800)))
+        self.assertFalse(review.loses_activity(original, measured(hit + gap[480:] + hit + [0]*480)))
+
     def test_stage_loss(self):
         from anae_agent.phase_review import stages
         a = {"phases": stages([2000]*96000, None)}

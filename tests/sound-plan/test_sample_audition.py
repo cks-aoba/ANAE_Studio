@@ -58,9 +58,9 @@ class MixSelection(unittest.TestCase):
 
     def test_ordered_matching_allows_extra_windows_and_jitter(self):
         shifted = reading(windows=[(.01, .19), (.3, .4), (.62, .83)])
-        self.assertFalse(audition._lost_activity(reading(), shifted))
+        self.assertFalse(audition.acoustic_review.loses_activity(reading(), shifted))
         touching = reading(windows=[(.2, .3), (.6, .8)])
-        self.assertTrue(audition._lost_activity(reading(), touching))
+        self.assertTrue(audition.acoustic_review.loses_activity(reading(), touching))
 
     def test_missing_action_or_clipping_never_wins(self):
         winner, _, _ = self.run_mixes([reading(), reading(-6,2,windows=[(0,.2)]),
