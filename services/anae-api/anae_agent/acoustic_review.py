@@ -161,6 +161,18 @@ def loses_activity(before, after):
     return False
 
 
+def revision_rejection(before, after):
+    if not after:
+        return "未能完成修订版的音频测量"
+    if not after["peak"]:
+        return "修订版预览全程静音"
+    if after["full_scale"]:
+        return "修订版预览达到满幅，存在削波风险"
+    if loses_activity(before, after):
+        return "修订版未保留初稿中的声音阶段或分离的发声片段"
+    return ""
+
+
 def duration(plan):
     plan = plan or {}
     intent = plan.get("intent") or {}

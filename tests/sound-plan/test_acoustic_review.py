@@ -80,6 +80,15 @@ class ReviewTests(unittest.TestCase):
                                  for key in ["in1", "in2"]]}
         self.assertEqual(list(review._branches(graph)), [("res","in1"), ("res","in2")])
 
+    def test_revision_rejection_reasons(self):
+        for candidate, reason in (
+            (None, "未能完成"),
+            ({"peak": 0}, "静音"),
+            ({"peak": 1, "full_scale": True}, "削波风险"),
+        ):
+            with self.subTest(reason=reason):
+                self.assertIn(reason, review.revision_rejection({}, candidate))
+
     def test_separate_bursts_in_one_stage(self):
         from anae_agent.phase_review import stages
 
@@ -94,6 +103,8 @@ class ReviewTests(unittest.TestCase):
         merged = measured(hit*4)
         self.assertFalse(review.loses_stage(original, merged))
         self.assertTrue(review.loses_activity(original, merged))
+        self.assertIn("分离", review.revision_rejection(original, merged))
+        self.assertEqual("", review.revision_rejection(original, original))
         self.assertTrue(review.loses_activity(original, measured(hit + gap + [0]*4800)))
         self.assertFalse(review.loses_activity(original, measured(hit + gap[480:] + hit + [0]*480)))
 

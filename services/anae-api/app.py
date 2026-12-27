@@ -3180,20 +3180,21 @@ def create_app(*, module_catalog_path: Optional[str] = None,
                         after = []
                         measured = acoustic_review.review(sdk, second.document, plan, cancel_event,
                                                           preview=after)
-                        if (not measured or not measured["peak"] or measured["full_scale"]
-                                or acoustic_review.loses_activity(initial_audio, measured)):
-                            raise ValueError("Unsafe or missing preview")
-                        verdict = listen_call("正在比较初稿与修订版", lambda: omni.judge(
-                            agent, profile_id, instruction, clips[0], after[0], cancel_event,
-                            body.get("_providerRef"), match_level=True))
-                        opinion = verdict["content"].strip()[:350]
-                        if not verdict.get("coveredChanges") or acoustic_review.duration(plan) > 10:
-                            comparison_note += "复听未覆盖完整时长或全部改动，请试听完整草稿。"
-                        elif opinion.startswith("推荐新版"):
-                            last_outcome, operations = second, revised
-                            comparison_note = "采用修订版。" + opinion
+                        reason = acoustic_review.revision_rejection(initial_audio, measured)
+                        if reason:
+                            comparison_note = f"{reason}，保留初稿。"
                         else:
-                            comparison_note += opinion
+                            verdict = listen_call("正在比较初稿与修订版", lambda: omni.judge(
+                                agent, profile_id, instruction, clips[0], after[0], cancel_event,
+                                body.get("_providerRef"), match_level=True))
+                            opinion = verdict["content"].strip()[:350]
+                            if not verdict.get("coveredChanges") or acoustic_review.duration(plan) > 10:
+                                comparison_note += "复听未覆盖完整时长或全部改动，请试听完整草稿。"
+                            elif opinion.startswith("推荐新版"):
+                                last_outcome, operations = second, revised
+                                comparison_note = "采用修订版。" + opinion
+                            else:
+                                comparison_note += opinion
                 except Exception as exc:
                     code = getattr(exc, "code", None)
                     if code in ("READ_TIMEOUT", "CONNECT_TIMEOUT"):
