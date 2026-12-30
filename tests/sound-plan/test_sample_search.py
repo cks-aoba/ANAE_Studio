@@ -5,6 +5,7 @@ from importlib.util import find_spec
 
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root/"scripts"))
+sys.path.insert(0, str(root/"packages/anae-core/python"))
 sys.path.insert(0, str(root/"services/anae-api"))
 from sample_intake import eligible
 from anae_agent.sample_search import assign, scan, Slice
@@ -67,6 +68,23 @@ class Screening(unittest.TestCase):
 
 
 class HostResolution(unittest.TestCase):
+    def test_missing_first_choice_never_substitutes(self):
+        import hashlib
+        import json
+        import tempfile
+        from anae_agent.recordings import resolve, ProgrammingError
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            pcm = bytes(1600)
+            digest = hashlib.sha256(pcm).hexdigest()
+            (path/(digest+".pcm")).write_bytes(pcm)
+            sources = {key: dict(rate=8000, digest=value, sha256=value)
+                       for key, value in (("a", "0"*64), ("b", digest))}
+            windows = [vars(Slice(key, 0, 800, 0, 0, 0)) for key in sources]
+            (path/"index.json").write_text(json.dumps(dict(version=2, sources=sources, windows=windows)))
+            with self.assertRaises(ProgrammingError):
+                resolve(path, {"player": (0, 0, 0, 1)})
+
     def test_reject_non_acoustic_input(self):
         from anae_agent.recordings import extract, SoundPlanError
         for patch in (dict(path="anything"), dict(url="https://example.org"),
@@ -86,3 +104,38 @@ class HostResolution(unittest.TestCase):
             with self.assertRaises(ValueError):
                 excerpt(Path(folder), dict(rate=8000, digest=digest),
                         Slice("test", 0, 800, .1, .2, .3), 1)
+
+    @unittest.skipUnless(find_spec("numpy") and find_spec("soundfile"), "optional offline tools")
+    def test_pack_requires_host_approval_and_preserves_index(self):
+        import hashlib
+        import json
+        import tempfile
+        import numpy as np
+        import soundfile as sf
+        from sample_library import build_packs
+        from anae_agent.recordings import resolve
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            out = path/"library"
+            audio = path/"test.flac"
+            sf.write(audio, .25*np.sin(.1*np.arange(16000)), 16000)
+            row = dict(name="Test", original_filename="test.flac", file="test.flac",
+                       author="fixture", source_url="https://example.org", source_platform="test",
+                       license="test", license_url="https://example.org", evidence_url="https://example.org",
+                       attribution="", tags=[], imported_at="2026-12-30T00:00:00Z",
+                       modification_history=[], redistribution_status="reviewed",
+                       checksum=hashlib.sha256(audio.read_bytes()).hexdigest(),
+                       rights=dict(commercial=True, modify=True, redistribute_original=True,
+                                   distribute_derivative=True, embed=True, attribution_required=False))
+            raw = json.dumps(dict(schema=1, pack="fixture", version="1.0.0", assets=[row])).encode()
+            (path/"pack.json").write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, "Unapproved"):
+                build_packs([path], out)
+            approved = [hashlib.sha256(raw).hexdigest()]
+            build_packs([path], out, approved)
+            old = (out/"index.json").read_bytes()
+            self.assertEqual(len(resolve(out, {"p": (0,0,0,1)})[0]), 1)
+            audio.write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "CHECKSUM_MISMATCH"):
+                build_packs([path], out, approved)
+            self.assertEqual(old, (out/"index.json").read_bytes())

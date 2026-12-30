@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import unittest
 
 import support
@@ -70,15 +71,27 @@ class ConcurrencyTests(unittest.TestCase):
 
     def test_many_threads_serialise_on_the_core_revision(self):
         core = support.create()
-        commands = [
-            support.set_parameter(support.OSC, support.FREQUENCY, 400 + index, index, f"thread-{index}")
-            for index in range(6)
-        ]
+        start = Barrier(6, timeout=10)
+
+        def commit(index):
+            # Executor submission order does not guarantee lock acquisition order.
+            revision = 0
+            start.wait()
+            for _ in range(6):
+                command = support.set_parameter(support.OSC, support.FREQUENCY, 400 + index,
+                                                revision, f"thread-{index}-r{revision}")
+                outcome = core.apply(command)
+                if support.error_code(outcome) != "REVISION_CONFLICT":
+                    return support.unwrap(outcome)["revision"]
+                current = support.unwrap(core.read_graph(support.GRAPH_ID))["revision"]
+                self.assertGreater(current, revision)
+                revision = current
+            self.fail("More conflicts than competing writers")
 
         with ThreadPoolExecutor(max_workers=6) as executor:
-            outcomes = list(executor.map(core.apply, commands))
+            revisions = list(executor.map(commit, range(6)))
 
-        self.assertTrue(all(outcome["ok"] for outcome in outcomes), outcomes)
+        self.assertEqual(sorted(revisions), list(range(1, 7)))
         self.assertEqual(support.unwrap(core.read_graph(support.GRAPH_ID))["revision"], 6)
         self.assertEqual(core.last_commit()["payload"]["revision"], 6)
 

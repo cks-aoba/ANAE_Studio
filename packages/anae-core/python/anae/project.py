@@ -211,13 +211,23 @@ class Project:
             "durationSeconds": (asset.get("durationSeconds") or 0.0),
         }) for asset in assets if isinstance(asset, Mapping))
 
-    def add_sample(self, source: Any, *, name: Optional[str] = None) -> Sample:
-        """Import one PCM16 WAV file/bytes as an embedded project asset."""
+    def add_sample(self, source: Any, *, name: Optional[str] = None, **region) -> Sample:
+        """Embed PCM16 WAV bytes/path or an offline Material region."""
+        from .materials import Material, MaterialError
 
         self._ensure_open()
         if self._active_edit is not None:
             raise EditContextError(
                 "import samples before project.edit(); then pass sample= to graph.add")
+        if isinstance(source, Material):
+            if source.origin != "private":
+                rights = source.metadata["rights"]
+                if not rights["embed"] or not rights["modify"]:
+                    raise MaterialError("RIGHTS_DENIED", source.asset_id)
+            name = name or source.asset_id[:16] + ".wav"
+            source = source.preview(**region)
+        elif region:
+            raise TypeError("Region options require an anae.Material")
         result = self._session.import_sample(source, name=name)
         value = raise_for_result(result)
         self._load_document_state()

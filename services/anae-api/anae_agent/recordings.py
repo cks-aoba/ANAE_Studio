@@ -135,7 +135,11 @@ def candidates(root, requests):
         raise ProgrammingError("DRAFT_FAILED", "本地音库损坏或可用录音不足，请重建音库或使用合成。") from None
 
     cache = {}
-    yield _try_bundle(root, data, requests, selected, cache), 0.
+    try:
+        initial = _bundle(root, data, requests, selected, cache)
+    except _LIBRARY_ERRORS:
+        raise ProgrammingError("DRAFT_FAILED", "首选录音缺失、校验失败或区域无效，请检查本地采样包并重建索引。") from None
+    yield initial, 0.
     for clips, extra in islice(alternatives(pool, selected, targets, speeds), 2):
         yield _try_bundle(root, data, requests, clips, cache), extra
 

@@ -19,6 +19,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.optional-dependencies]
+samples = ["numpy>=1.24", "soundfile>=0.12"]
+
 [project.urls]
 Homepage = "https://github.com/cks-aoba/ANAE_Studio"
 Repository = "https://github.com/cks-aoba/ANAE_Studio"

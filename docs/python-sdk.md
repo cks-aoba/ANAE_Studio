@@ -1,5 +1,7 @@
 # ANAE Python SDK 使用指南
 
+M3 开发版可选安装 `samples`，使用 `anae.SampleLibrary` 扫描私人目录、加载采样包、搜索和试听，再通过 `project.add_sample(material, start=0, end=.25)` 嵌入选定区域。参见[字段、权限和单位](development/hybrid-sound-sources.md)与[混合渲染示例](../examples/python-sdk/hybrid-library.py)。
+
 适用版本：`anae` 0.3.0（M2.5-15，2026-12-11）  
 适用场景：用 Python 脚本做程序化声音设计；与 Studio 可视化工程共享同一份 SoundGraph 文档。
 

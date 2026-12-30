@@ -53,6 +53,7 @@ from .errors import (
 from .events import Event, EventStream
 from .graph import Connection, Graph, GraphView, Node, NodeView, ParameterProxy, PortRef
 from .models import Layer, Revision, Sample, SaveInfo
+from .materials import EmbeddingProvider, Material, MaterialError, SampleLibrary, SampleSelector
 from .project import EditSession, Project, open
 from .subgraph import Subgraph
 
@@ -88,6 +89,11 @@ __all__ = [
     Revision,
     RevisionConflict,
     Sample,
+    Material,
+    MaterialError,
+    SampleLibrary,
+    SampleSelector,
+    EmbeddingProvider,
     SaveInfo,
     StaleHandle,
     Subgraph,

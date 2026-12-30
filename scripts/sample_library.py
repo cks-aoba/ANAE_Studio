@@ -65,30 +65,91 @@ def index(files):
     return pool, sources
 
 
-if __name__ == "__main__":
+def cache_pcm(out, pcm):
+    raw = np.round(np.clip(pcm, -1, 1)*32767).astype("<i2").tobytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    target = out/(digest+".pcm")
+    if not target.exists():
+        with target.open("xb") as stream:
+            stream.write(raw)
+    if target.is_symlink() or hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+        raise ValueError("Corrupt cached PCM")
+    return digest
+
+
+def publish_index(out, manifest, pool):
+    import tempfile
+    if not pool:
+        raise ValueError("No screened recordings; keeping existing index")
+    data = dict(version=2, sources=manifest, windows=[vars(s) for s in pool])
+    raw = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
+    if len(raw) > 32*1024**2:
+        raise ValueError("Index exceeds Studio limit")
+    with tempfile.NamedTemporaryFile(dir=out, delete=False) as stream:
+        stream.write(raw)
+    Path(stream.name).replace(out/"index.json")
+    print(len(manifest), len(pool))
+
+
+def build_packs(folders, out, approved=()):
+    from anae import SampleLibrary
+    pins = json.loads(Path(__file__).with_name("official-samples.json").read_text("utf8"))
+    library = SampleLibrary(official_digests=pins["manifests"])
+    manifest, pool = {}, []
+    out.mkdir(parents=True, exist_ok=True)
+    for folder in folders:
+        items = library.load_pack(folder)
+        for item in items:
+            row = item.metadata
+            rights = row["rights"]
+            if ((item.origin != "official" and item.manifest_digest not in approved)
+                    or row["redistribution_status"] != "reviewed"
+                    or not all(rights[k] for k in ("modify", "embed", "commercial",
+                                                   "redistribute_original", "distribute_derivative"))
+                    or rights["attribution_required"]):
+                raise ValueError(f"Unapproved source: {item.asset_id}")
+            key = item.asset_id
+            record = dict(pack=item.pack, version=item.version, origin=item.origin,
+                          manifest=item.manifest_digest, record=row)
+            if key in manifest:
+                manifest[key]["provenance"].append(record)
+                continue
+            pcm, rate = item.decode()
+            mono = pcm.mean(axis=1)
+            clips = list(scan(key, mono, rate))
+            if clips:
+                pool.extend(clips)
+                manifest[key] = dict(rate=rate, digest=cache_pcm(out, mono), sha256=key,
+                                     provenance=[record])
+    publish_index(out, manifest, pool)
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--pack", type=Path, action="append")
+    parser.add_argument("--approved-digest", action="append", default=[])
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    if args.pack:
+        if not args.out:
+            parser.error("Specify --out for pack indexes")
+        return build_packs(args.pack, args.out, args.approved_digest)
     root = Path("work/m3-05s")
-    out = root/"studio-library"
-    out.mkdir(exist_ok=True)
+    out = args.out or root/"studio-library"
+    out.mkdir(parents=True, exist_ok=True)
     files, report = collect(Path("docs/research/m3-05s/recordings.csv"),
                             root/"research", root/"sample-cache")
     pool, sources = index(files)
-    if not pool:
-        raise ValueError("No screened recordings; keeping existing index")
     manifest = {}
     for key, (path, rate, row) in sources.items():
         pcm, _, _ = decode(path, length=360*rate)
-        raw = np.round(np.clip(pcm, -1, 1)*32767).astype("<i2").tobytes()
-        digest = hashlib.sha256(raw).hexdigest()
-        target = out/(digest+".pcm")
-        if not target.exists():
-            target.write_bytes(raw)
-        if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
-            raise ValueError("Corrupt cached PCM")
+        digest = cache_pcm(out, pcm)
         manifest[key] = dict(rate=rate, digest=digest, **{
             k: row[k] for k in ("creator", "title", "license", "origin_page_url",
                                 "license_evidence_url", "download_url", "sha256")})
-    data = dict(version=2, sources=manifest, windows=[vars(s) for s in pool])
-    tmp = out/"index.tmp"
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
-    tmp.replace(out/"index.json")
-    print(len(manifest), len(pool))
+    publish_index(out, manifest, pool)
+
+
+if __name__ == "__main__":
+    main()

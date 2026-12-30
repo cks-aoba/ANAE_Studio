@@ -1,29 +1,56 @@
-# 混合声源方案 · 评审草案
+# M3 混合式声音设计与开放采样包
 
-2026-12-17。尚未改变公共 API、工程格式或发布策略。建议先实现本地素材检索与受控绑定，再决定内置内容规模。
+2026-12-30 · M3-05S · 基线 d89706d。产品允许纯合成、纯采样与混合设计。分类只用于浏览。现阶段先接通录音与现有 DSP，颗粒、物理建模、波表、频谱重合成及神经生成按后续能力评审。
 
-## 产品路径
+## 工程审计与边界
 
-- 随产品提供小型可离线使用的起步包。先用自录、委托且具有明确再分发权、或来源可追溯的 CC0 录音。优先选择干净的单次动作、连续纹理、不同力度与距离。避免每个物体只有一条固定成品。
-- 大型素材以可选扩展包或用户指定目录接入。原始录音保存在库中，只有通过授权检查并被用户应用的素材才进工程。库不成为第二份工程真源。
-- 在线来源由独立适配器提供检索、预览与许可信息。默认离线，在用户开启后只发送必要检索词。避免发送私有录音、工程名、完整提示和本地路径。下载、授权与解码由服务端完成，模型无权写文件或自行访问 URL。
+- 旧草案早于 12 月 20–25 日的实现。以 [M3-05S 任务卡](tasks/m3-05s-sound-design.md)、[执行计划](tasks/plan/m3.md)、ADR 0011–0014 和现有代码为准。Studio → FastAPI → SDK/Core → native 仍以工程文档为准。模型只提听觉目标，宿主在隔离草稿中解析、比较、绑定，确认后单笔提交。不得把用户路径、PCM、清单或联网权限交给模型。
+- SoundGraph 0.2.0 已有版本化节点、音频/控制/事件、包络、时间线、分层与子图。工程 v4 的 sampleBindings 和 definition.samples 关联 assets，anae_core/subgraph_document.py 收集依赖并检查缺失，native_plan.py 解析执行句柄。数字 sampleId 是局部句柄。无需新增图格式。当前只把使用的 PCM16 WAV 内嵌到工程，原文件 SHA-256 和派生 WAV 的 assetId 分开。跨机重开无需素材库。清单证据保存在库中，工程尚未保存完整衍生链。
+- native-engine/src/engine.cpp 的 SampleNode 已有独立语音调度、插值采样率转换、循环和状态迁移。0.2.0 支持 start/stop。复用 Gain、Mixer、延迟、包络与触发。新 SDK 区域以原文件帧裁剪、反转、增益与淡化后生成 WAV，改采样率头联动速度与音高。运行时仍播放整个派生区域。SampleSelector 是创作期的带权可复现抽取，按内容避开连抽，只有一个正权内容时允许重复。尚无实时随机节点、独立循环点和结束端口。
+- M3-10 如需运行时可变区域，先评审新节点版本及事件契约，同步注册表、Python/TS 验证、Native Plan、C++ 和 WebAudio，保留旧版本。外部依赖表待工程格式下一版本评审，使用内容摘要、包和版本，解析器返回未加载、已解析、已加载、缺失、版本错误、格式或解码错误。宿主可接库、工程、打包资源或游戏资源。禁止在音频回调执行查找、读盘、哈希、解码或分配。
+- anae_agent/recordings.py 已从 v2 索引选材，sample_search.py 对重叠片段联合分配，sample_audition.py 有界比较真实混音并保护活动段。首选源损坏现在停止并提示重建。保留合法的主动换源比较。scripts/sample_intake.py 的旧 Commons 研究候选仍只用于本地实验，不自动晋升为官方包。
 
-## 可复用基础与缺口
+## 本地包 v1
 
-anae_sdk/session.py 的 import_sample 读取 PCM16 WAV，经 SHA-256 标识后调用 asset.put，当前会写入工程。anae.sample-player 的两个版本均在目录中，0.2.0 带 start、stop 与 loop。test_sample_import_binding_and_code_roundtrip 已用本地测试音验证。当前 Agent 操作集合无法完整表达检索、许可、导入和 sampleBindings。模型填写任意 sampleId 不能证明绑定存在。
+独立目录 ANAE-Samples/packs/<pack>/<version>/，每版含 UTF-8 pack.json 和同级 WAV/FLAC。清单字段 schema=1、pack、version（主.次.修订）、assets 数组。文件使用 ASCII 简单文件名，不含目录。单文件 ≤144 MiB，1–2 声道、8–96 kHz、最长 360 秒。完整字段见[离线桥接测试](../../tests/sound-plan/test_sample_search.py)。
 
-先把候选样本放在独立草稿会话，沿用公开 SDK。验证哈希、文件头、通道、时长、格式、解码上限与引用，禁止凭名称匹配其他工程。试听与取消都不改现有工程。确认时统一校验修订，将最少的素材、绑定和图操作作为同一笔可撤销变更。正式实施前核对现有事务是否支持，禁止先向活动工程 import_sample 再尝试写图。
+每条必填 file、name、author、source_url、source_platform、license、license_url、evidence_url、attribution、original_filename、checksum（文件 SHA-256，即库 asset_id）、imported_at（带时区）、redistribution_status、modification_history、tags 和 rights。派生素材另保留 original_checksum。可加 description、category、material、action。浏览分类可用 Impacts、Friction、Destruction、Mechanical、Nature、Foley、Creature、Electricity、Movement、Resonance、Ambience。一个内容可以有多个独立来源，resolve 在歧义时要求明确选择记录。
 
-## 元数据与交付
+rights 分别记录 commercial、modify、redistribute_original、distribute_derivative、embed 和 attribution_required 布尔值。投稿逐条审核原始来源、作者授权能力、第三方权利、证据日期和改动。排除来源不明、个人/非商用、禁止修改或再分发、未授权商业库和游戏提取、权利不清的生成内容。免费下载和 Royalty-Free 不能作为再分发依据。首批官方包仅接受有证据的 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)，包括明确作此授权的自录。公共领域示例保留原声明，CC BY 待署名导出后评审。
 
-- 库条目分开记录内容哈希与许可来源。同一字节可有多个来源，不能用去重覆盖授权记录。存放作者、原始链接、许可版本与证明日期、原始及派生哈希、变换记录、人工与自动标注来源。
-- 标注维度包括动作、材料、强度、节奏、环境、距离、空间尾音、录音噪声、是否有语音、可循环区间和单次事件边界。先用本地结构化筛选，后续结合语义相似度与 M3-06 分析。先检查权利，再按相关性排名。
-- 录音库分发、可编辑工程内嵌、渲染结果商用、独立音效转售、模型训练分别判定。缺少证据时禁止自动随包再分发。导出可生成署名清单，不含聊天和私有路径。长期考虑工程独立 assets 目录，原有嵌入式工程仍可读，另立 ADR 评审迁移。
-- 验收同题比较纯合成、单用录音和混合声音。覆盖离线重开、移动工程、同名不同内容、缺失及撤销、取消下载、过期草稿、来源变化和不兼容许可。不能把同一录音放进评估集与检索候选后声称泛化。
+宿主人工审核后才把 pack.json **原始字节** SHA-256 登记到 scripts/official-samples.json 的 manifests。包自报身份无效。SDK 通过 official_digests 显式传入可信列表，默认外部包均为第三方。Agent 建库仅接收官方或宿主逐个明确核准的清单，仍要求 reviewed、五项允许且无署名义务。索引目录由宿主管理，不能指向不可信下载目录。私人文件通过 import_file / scan 显式读取，不参与自动建包、上传或发布。私人文件的使用许可由用户确认。
 
-## 来源调查
+独立 Git 仓库适合清单、证据、投稿评审和工具。小型包可在获准后按版本发 GitHub Releases，大型音频考虑对象存储，按包下载后离线校验并切换索引。当前仅支持手动放置本地包，未实现联网安装、签名更新或自动署名。
 
-- [CC0](https://creativecommons.org/publicdomain/zero/1.0/) 优先人工核实录制者、授权能力以及语音和第三方权利。 [CC BY](https://creativecommons.org/licenses/by/4.0/) 另保留署名、许可与改动说明。
-- [FSD50K](https://zenodo.org/records/4060432) 提供标签与元数据。数据集整体授权与逐条录音权利分别核对，包含非商业素材。只用作目录和研究候选。
-- [Freesound API](https://freesound.org/help/tos_api/) 商用接入需另行洽谈，条目授权和 API 使用权分开。不要用下载接口批量镜像。
-- [Sonniss GDC](https://sonniss.com/gdc-bundle-license/) 对独立音效再分发和 AI 用途有限制，排除出默认素材库。商业发行前逐项复核条款。
+## SDK、分析与复验
+
+安装可选依赖 `python -m pip install "packages/anae-core/python[samples]"`。沿用研究脚本使用的 NumPy 和 [SoundFile](https://python-soundfile.readthedocs.io/en/latest/)（BSD-3-Clause，底层 libsndfile 为 LGPL，跨平台，仅离线使用）。本机验证 NumPy 2.6.0、SoundFile 0.14.0、libsndfile 1.2.2。未将库打包进 Runtime，商业捆绑前复核具体二进制、依赖、许可文本和可替换要求。其他格式保留研究脚本的 Ogg 入口。
+
+```python
+import anae
+library = anae.SampleLibrary()
+library.load_pack("packs/local-demo/1.0.0", version="1.0.0")
+items = library.search("flow", duration_max=4, limit=8)
+if items:
+    preview_wav = items[0].preview(end=.4)
+    with anae.Project() as project:
+        region = project.add_sample(items[0], end=.4, playback_rate=.85, fade_out=.02)
+        with project.edit() as graph:
+            graph.output(graph.add("sample.player", sample=region))
+```
+
+Project 的 library 构造参数仍指定原生引擎。add_sample 是现有显式写工程操作，应在 edit 前调用。Agent 继续使用 recordings.commit 的原子路径。扫描和分析为同步离线操作，宿主应放到后台任务。小库内存索引按来源保留记录，索引快照变化后重新建库。解码时重验哈希。批量扫描的失败记录见 diagnostics。
+
+search 支持关键词全部命中、精确字段、tag 及特征 _min/_max（含边界）。duration、attack、decay 以秒计，后两者用约 10 ms RMS 窗估算峰前首个 10% 与峰后首次回落到 10% 的时间。transient 为最大归一化包络正差。peak、rms 为线性幅度，zcr 为逐声道符号翻转比例。2048 点 Hann 功率谱计算 centroid、bandwidth、85% rolloff（Hz）和 low/mid/high 能量比例（250、2000 Hz 分界）。静音、未衰减或无法可靠计算的属性允许未知。loudness 和 pitch 暂留空。
+
+[已有 CLAP 实验](../../benchmarks/clap/README.md)有固定修订和短音对照。[模型卡](https://huggingface.co/laion/clap-htsat-unfused)标注 Apache-2.0，本机未发现该实验的 .venv/clap-model。未验证本机推理、训练数据权利或商业捆绑，默认不开启。可选本地 EmbeddingProvider 按模型、版本、预处理版本和内容哈希缓存向量，结构化过滤后以余弦加词命中比例排序。文本推理不可用时回退关键词，纯相似检索明确报错。当前仅用模拟 Provider 测试。禁止将私人音频交给远程 Provider。
+
+设置 PYTHONPATH 包含 packages/anae-core/python、services/anae-api 和 scripts，ANAE_NATIVE_LIBRARY 指向本机引擎。运行以下命令。第三方包另传经核准的 --approved-digest，勿直接信任包提供的摘要。仅在索引成功后为 Studio 设置 ANAE_SAMPLE_LIBRARY 指向输出目录。
+
+```text
+python scripts/sample_library.py --pack <folder> --out work/my-index
+python examples/python-sdk/hybrid-library.py <folder> work/hybrid.anae
+python -B -m unittest discover -s tests/python-sdk
+python -B -m unittest discover -s tests/python-core
+python -B -m unittest discover -s tests/sound-plan
+```

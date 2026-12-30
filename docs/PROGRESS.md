@@ -1,3 +1,9 @@
+# 2026-12-30 · M3-05S 开放采样包与混合设计
+
+基线 d89706d，分支 feat/m3-05s-sample-library。见[工程审计与复验方法](development/hybrid-sound-sources.md)。本地 ANAE-Samples 的 local-demo 1.0.0 包含两段各 3 秒的公共领域 FLAC。生成 96 个可检索窗口，宿主成功解析两个声层，SDK 采样与正弦混合工程经原生引擎渲染，重开后 WAV 字节一致。未向主仓库添加音频、调用付费模型或发布。
+
+Python 3.14 自测 Core 357、SDK 167、SoundPlan 197 项通过。系统 Python 的 AppContainer 启动失败，改用工作区独立运行时副本，未降低隔离。基线同样复现 Core 并发测试错误假设线程顺序，测试改为冲突后按当前修订重试并验证全部成功修订号，未改 Core 实现。尚未完成主观听评、真实 CLAP 推理与跨平台复验。
+
 # 2026-12-15 · M3-05b 真实模型生成与错误反馈（Programmer 自测；DeepSeek 真实验收通过，Qwen 额度耗尽）
 
 M3-05S 复用两份既有合成计划，Qwen 共请求 6 次。前两次无有效结果，随后各完成一次听评和一次比较。A 保留初稿，B 采用修订，1–3 秒 RMS 从 −36.9 变为 −30.7 dBFS。整段 RMS 匹配在这次实验后加入，仅离线验证。证据在本地 work/m3-05s/phase-fast。
